@@ -3,11 +3,10 @@ const FormData = require("form-data");
 
 const GSUBZ_BASE_URL =
   process.env.GSUBZ_BASE_URL || "https://api.gsubz.com/api";
-const GSUBZ_ROOT_URL = GSUBZ_BASE_URL.replace(/\/api\/?$/, "");
 
 const gsubzApi = axios.create({
   baseURL: GSUBZ_BASE_URL,
-  timeout: 30000,
+  timeout: 60000,
 });
 
 const getAuthHeaders = () => ({
@@ -45,12 +44,21 @@ const buyGsubzPlan = async ({ serviceID, plan, phone, link, quantity, requestID,
   return response.data;
 };
 
+const getRechargePinOrders = async () => {
+  const response = await gsubzApi.get("/generate/history/", {
+    params: { limit: 200, pins: "0" },
+    timeout: 15000,
+    headers: getAuthHeaders(),
+  });
+  return response.data;
+};
+
 const generateRechargePins = async ({ network, value, number }) => {
   const form = new FormData();
   form.append("network", network);
   form.append("value", String(value));
   form.append("number", String(number));
-  const response = await axios.post(`${GSUBZ_ROOT_URL}/apiV2/generate/`, form, { timeout: 60000, headers: { ...form.getHeaders(), ...getAuthHeaders() } });
+  const response = await gsubzApi.post("/generate/", form, { timeout: 60000, headers: { ...form.getHeaders(), ...getAuthHeaders() } });
   return response.data;
 };
 
@@ -109,6 +117,14 @@ const getGameOrder = async (requestID) => {
   return response.data;
 };
 
+const getEsimOrders = async (requestID) => {
+  const form = new FormData();
+  form.append("api", process.env.GSUBZ_API_TOKEN);
+  if (requestID) form.append("requestID", String(requestID));
+  const response = await gsubzApi.post("/esim/orders/", form, { timeout: 20000, headers: { ...form.getHeaders(), ...getAuthHeaders() } });
+  return response.data;
+};
+
 const buyEsim = async ({ packageCode, requestID }) => {
   const form = new FormData();
   form.append("api", process.env.GSUBZ_API_TOKEN);
@@ -116,6 +132,46 @@ const buyEsim = async ({ packageCode, requestID }) => {
   form.append("requestID", requestID);
   const response = await gsubzApi.post("/esim/buy/", form, { timeout: 60000, headers: { ...form.getHeaders(), ...getAuthHeaders() } });
   return response.data;
+};
+
+// Check the final outcome of a purchase that timed out or returned pending.
+const getTransactionStatus = async (requestID) => {
+  if (!requestID) throw new Error("GSUBZ requestID is required");
+  const form = new FormData();
+  form.append("api", process.env.GSUBZ_API_TOKEN);
+  form.append("requestID", String(requestID));
+  const response = await gsubzApi.post("/verify/", form, {
+    timeout: 15000,
+    headers: { ...form.getHeaders(), ...getAuthHeaders() },
+  });
+  return response.data;
+};
+
+
+// Measure GSUBZ purchase response time without logging customer secrets.
+const postPurchaseWithTiming = async (operation, form) => {
+  const startedAt = Date.now();
+
+  try {
+    const response = await gsubzApi.post("/pay/", form, {
+      headers: {
+        ...form.getHeaders(),
+        ...getAuthHeaders(),
+      },
+    });
+
+    console.info(
+      `[GSUBZ TIMING] ${operation}: ${Date.now() - startedAt}ms (HTTP ${response.status})`
+    );
+
+    return response;
+  } catch (error) {
+    console.warn(
+      `[GSUBZ TIMING] ${operation}: ${Date.now() - startedAt}ms (HTTP ${error.response?.status || "no response"}, code ${error.code || "unknown"})`
+    );
+
+    throw error;
+  }
 };
 
 // Buy data
@@ -149,12 +205,7 @@ const buyData = async ({
     form.append("requestID", requestID);
   }
 
-  const response = await gsubzApi.post("/pay/", form, {
-    headers: {
-      ...form.getHeaders(),
-      ...getAuthHeaders(),
-    },
-  });
+  const response = await postPurchaseWithTiming("DATA", form);
 
   return response.data;
 };
@@ -200,12 +251,7 @@ const buyAirtime = async ({
     form.append("email", email);
   }
 
-  const response = await gsubzApi.post("/pay/", form, {
-    headers: {
-      ...form.getHeaders(),
-      ...getAuthHeaders(),
-    },
-  });
+  const response = await postPurchaseWithTiming("AIRTIME", form);
 
   return response.data;
 };
@@ -331,12 +377,15 @@ const buyTV = async ({
 module.exports = {
   getDataPlans,
   buyData,
+  getTransactionStatus,
   buyGsubzPlan,
   generateRechargePins,
+  getRechargePinOrders,
   sendBulkSms,
   getEsimCountries,
   getEsimPackages,
   buyEsim,
+  getEsimOrders,
   getGames,
   getGameProducts,
   validateGamePlayer,
