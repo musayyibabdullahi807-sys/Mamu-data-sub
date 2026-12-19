@@ -6,6 +6,8 @@
 const API_BASE = "/api";
 const TOKEN_KEY = "mamu_token";
 const THEME_KEY = "mamu_theme";
+const DATA_PHONE_HISTORY_KEY = "mamu_data_phone_history";
+const AIRTIME_PHONE_HISTORY_KEY = "mamu_airtime_phone_history";
 const APP_LOCK_KEY = "mamu_app_locked_at";
 const APP_LOCK_STATE_KEY = "mamu_app_is_locked";
 
@@ -15,6 +17,71 @@ function getAccountThemeKey(user = null) {
     const accountId = account?._id || account?.id || account?.userId || account?.phone;
     return accountId ? `${THEME_KEY}_${encodeURIComponent(String(accountId))}` : null;
   } catch (_) { return null; }
+}
+
+function getDataPhoneHistoryKey() {
+  let account = currentUser;
+  try {
+    account ||= JSON.parse(localStorage.getItem("mamu_user") || "null");
+  } catch (_) {}
+  const accountId = account?._id || account?.id || account?.userId || account?.phone || "device";
+  return `${DATA_PHONE_HISTORY_KEY}_${encodeURIComponent(String(accountId))}`;
+}
+
+function getAirtimePhoneHistoryKey() {
+  let account = currentUser;
+  try { account ||= JSON.parse(localStorage.getItem("mamu_user") || "null"); } catch (_) {}
+  const accountId = account?._id || account?.id || account?.userId || account?.phone || "device";
+  return `${AIRTIME_PHONE_HISTORY_KEY}_${encodeURIComponent(String(accountId))}`;
+}
+
+function getRecentAirtimePhones() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(getAirtimePhoneHistoryKey()) || "[]");
+    return Array.isArray(saved) ? saved.filter((phone) => typeof phone === "string" && /^\d{10,15}$/.test(phone)).slice(0, 3) : [];
+  } catch (_) { return []; }
+}
+
+function saveRecentAirtimePhones(phones) {
+  const unique = [];
+  for (const value of phones) {
+    const phone = String(value || "").replace(/\D/g, "");
+    if (/^\d{10,15}$/.test(phone) && !unique.includes(phone)) unique.push(phone);
+    if (unique.length === 3) break;
+  }
+  try { localStorage.setItem(getAirtimePhoneHistoryKey(), JSON.stringify(unique)); } catch (_) {}
+}
+
+function rememberAirtimePhone(phone) {
+  const normalized = String(phone || "").replace(/\D/g, "");
+  if (/^\d{10,15}$/.test(normalized)) saveRecentAirtimePhones([normalized, ...getRecentAirtimePhones()]);
+}
+
+function getRecentDataPhones() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(getDataPhoneHistoryKey()) || "[]");
+    return Array.isArray(saved) ? saved.filter((phone) => typeof phone === "string" && /^\d{10,15}$/.test(phone)).slice(0, 3) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveRecentDataPhones(phones) {
+  const unique = [];
+  for (const value of phones) {
+    const phone = String(value || "").replace(/\D/g, "");
+    if (/^\d{10,15}$/.test(phone) && !unique.includes(phone)) unique.push(phone);
+    if (unique.length === 3) break;
+  }
+  try {
+    localStorage.setItem(getDataPhoneHistoryKey(), JSON.stringify(unique));
+  } catch (_) {}
+}
+
+function rememberDataPhone(phone) {
+  const normalized = String(phone || "").replace(/\D/g, "");
+  if (!/^\d{10,15}$/.test(normalized)) return;
+  saveRecentDataPhones([normalized, ...getRecentDataPhones()]);
 }
 
 function applySavedTheme() {
@@ -113,9 +180,12 @@ async function apiRequest(endpoint, options = {}) {
       headers,
     });
   } catch (error) {
-    throw new Error(
-      "Ba a iya haɗawa da server ba. Ka tabbatar server yana aiki."
-    );
+    const connectionError = new Error("Network ya yanke ko server bai amsa ba. Ana duba sakamakon cinikin.");
+    connectionError.networkError = true;
+    if (/\/purchase|\/pay|\/payment\/(?:initialize|bank-transfer\/initialize)/.test(String(endpoint))) {
+      setTimeout(() => loadTransactions(), 1200);
+    }
+    throw connectionError;
   }
 
   let data = {};
@@ -148,6 +218,10 @@ async function apiRequest(endpoint, options = {}) {
 
   throw new Error(authMessage);
 }
+
+  if (response.ok && data.status === "pending" && /\/purchase|\/pay/.test(String(endpoint))) {
+    setTimeout(() => loadTransactions(), 500);
+  }
 
   if (!response.ok || data.success === false) {
   const error = new Error(
@@ -189,14 +263,7 @@ function checkAuthentication() {
 function showPage(page, { fromHistory = false } = {}) {
   if (!page) return;
 
-  const pages = document.querySelectorAll(".page");
-
-  pages.forEach((section) => {
-    section.classList.remove("active");
-  });
-
   const target = document.getElementById(`${page}Page`);
-
   if (!target) {
     console.warn(`Page not found: ${page}Page`);
     return;
@@ -204,9 +271,16 @@ function showPage(page, { fromHistory = false } = {}) {
 
   const currentPage = document.querySelector(".page.active")?.id.replace(/Page$/, "");
   if (currentPage && currentPage !== page && !fromHistory) {
-    window.history.pushState({ ...(window.history.state || {}), mamuPage: page }, "", window.location.href);
+    const currentDepth = Number(window.history.state?.mamuNavigationDepth) || 0;
+    window.history.pushState(
+      { ...(window.history.state || {}), mamuPage: page, mamuNavigationDepth: currentDepth + 1 },
+      "",
+      window.location.href
+    );
   }
 
+  const pages = document.querySelectorAll(".page");
+  pages.forEach((section) => section.classList.remove("active"));
   target.classList.add("active");
 
   const primaryNavigationPages = new Set(["home", "marketplace", "marketplaceCart", "transactions", "settings"]);
@@ -232,8 +306,12 @@ function showPage(page, { fromHistory = false } = {}) {
 
 function setupNavigation() {
   const activePage = document.querySelector(".page.active")?.id.replace(/Page$/, "") || "home";
-  if (!window.history.state?.mamuPage) {
-    window.history.replaceState({ ...(window.history.state || {}), mamuPage: activePage }, "", window.location.href);
+  if (!window.history.state?.mamuPage || !Number.isFinite(Number(window.history.state?.mamuNavigationDepth))) {
+    window.history.replaceState(
+      { ...(window.history.state || {}), mamuPage: activePage, mamuNavigationDepth: 0 },
+      "",
+      window.location.href
+    );
   }
   window.addEventListener("popstate", (event) => {
     const page = event.state?.mamuPage;
@@ -270,7 +348,12 @@ function setupNavigation() {
         page = page.slice(0, -4);
       }
 
-      showPage(page);
+      const navigationDepth = Number(window.history.state?.mamuNavigationDepth) || 0;
+      if (navigationDepth > 0) {
+        window.history.back();
+      } else {
+        showPage(page);
+      }
     });
   });
 }
@@ -296,14 +379,15 @@ async function loadWallet() {
       0;
 
     if (currentUser) {
-      currentUser.walletBalance = Number(balance);
+      currentUser.walletUnlimited = data.walletUnlimited === true;
+      if (!currentUser.walletUnlimited && Number.isFinite(Number(balance))) currentUser.walletBalance = Number(balance);
       localStorage.setItem(
         "mamu_user",
         JSON.stringify(currentUser)
       );
     }
 
-    updateWalletBalance(balance);
+    updateWalletBalance(data.walletUnlimited === true ? "Unlimited" : balance);
     return true;
   } catch (error) {
     if (error.message !== "Unauthorized") console.error("Wallet error:", error.message);
@@ -314,7 +398,8 @@ async function loadWallet() {
 let walletBalanceVisible = true;
 function updateWalletBalance(balance) {
   if ($("walletBalance")) {
-    $("walletBalance").textContent = walletBalanceVisible ? money(balance) : "₦••••••";
+    const unlimited = currentUser?.walletUnlimited === true || balance === "Unlimited";
+    $("walletBalance").textContent = walletBalanceVisible ? (unlimited ? "Unlimited" : money(balance)) : "₦••••••";
   }
 }
 function setupBalanceToggle() {
@@ -394,9 +479,22 @@ function setupPullToRefresh() {
     indicator.style.setProperty("--pull-offset", "56px");
     label.textContent = "Refreshing…";
     show(true);
-    const results = await Promise.all([loadWallet(), loadProfile()]);
-    label.textContent = results.every(Boolean) ? "Updated" : "Could not refresh";
-    setTimeout(() => { refreshing = false; reset(); }, 650);
+    let resetTimer;
+    try {
+      const results = await Promise.race([
+        Promise.all([loadWallet(), loadProfile()]),
+        new Promise((resolve) => setTimeout(() => resolve([false, false]), 12000)),
+      ]);
+      label.textContent = results.every(Boolean) ? "Updated" : "Could not refresh";
+    } catch (error) {
+      console.error("Pull to refresh error:", error);
+      label.textContent = "Could not refresh";
+    } finally {
+      resetTimer = setTimeout(() => {
+        refreshing = false;
+        reset();
+      }, 650);
+    }
   };
   document.addEventListener("touchend", finish, { passive: true, capture: true });
   document.addEventListener("touchcancel", () => { if (!refreshing) reset(); }, { passive: true, capture: true });
@@ -406,6 +504,140 @@ function setupPullToRefresh() {
    TRANSACTIONS
    ========================================================= */
 
+
+let pendingWalletReconcileRunning = false;
+let lastPendingWalletReconcileAt = 0;
+let hasPendingWalletFunding = false;
+let hasPendingTransactions = false;
+let hasRecentGsubzTransactions = false;
+let lastFinalStatusRefreshAt = 0;
+let pendingServiceReconcileRunning = false;
+let lastPendingServiceReconcileAt = 0;
+
+async function reconcilePendingWalletFunding(transactions) {
+  if (pendingWalletReconcileRunning) return;
+  if (Date.now() - lastPendingWalletReconcileAt < 20000) return;
+
+  const pending = transactions
+    .filter((item) =>
+      item.type === "wallet_funding" &&
+      String(item.status || "").toLowerCase() === "pending" &&
+      item.reference
+    )
+    .slice(0, 10);
+
+  if (!pending.length) return;
+
+  pendingWalletReconcileRunning = true;
+  lastPendingWalletReconcileAt = Date.now();
+
+  let historyChanged = false;
+  let walletCredited = false;
+
+  try {
+    for (const item of pending) {
+      try {
+        const result = await apiRequest(
+          `/payment/verify/${encodeURIComponent(item.reference)}`
+        );
+
+        if (result.success && !result.pending) {
+          historyChanged = true;
+          walletCredited = true;
+        }
+      } catch (error) {
+        if (error.message === "Payment failed") {
+          historyChanged = true;
+        } else if (error.message === "Unauthorized") {
+          break;
+        }
+      }
+    }
+
+    if (historyChanged) {
+      const data = await apiRequest("/wallet/transactions");
+      const updated = Array.isArray(data.transactions) ? data.transactions : [];
+
+      historyTransactions = updated;
+      renderRecentTransactions(updated);
+      renderAllTransactions(updated);
+
+      if (walletCredited) {
+        await Promise.all([loadWallet(), loadProfile()]);
+      }
+    }
+  } catch (error) {
+    console.warn("Pending payment reconciliation:", error.message);
+  } finally {
+    pendingWalletReconcileRunning = false;
+  }
+}
+
+
+async function reconcilePendingServiceTransactions(transactions) {
+  if (pendingServiceReconcileRunning || Date.now() - lastPendingServiceReconcileAt < 8000) return;
+  const pending = transactions.filter((item) => item.reference && item.status === "pending" && item.type !== "wallet_funding");
+  if (!pending.length) return;
+
+  pendingServiceReconcileRunning = true;
+  lastPendingServiceReconcileAt = Date.now();
+  let changed = false;
+  let refundReceived = false;
+  try {
+    const ordinary = pending.filter((item) => !(item.type === "gsubz_purchase" && String(item.metadata?.category || "").toLowerCase() === "games"));
+    if (ordinary.length) {
+      try {
+        const result = await apiRequest("/wallet/transactions/reconcile-pending", { method: "POST", body: "{}" });
+        for (const item of (result.results || [])) {
+          if (item.status && item.status !== "pending") {
+            changed = true;
+            updateCurrentReceiptStatus(item.reference, item.status);
+            if (item.status === "failed" || item.status === "reversed" || Number(item.refundedAmount || 0) > 0) refundReceived = true;
+          }
+        }
+      } catch (error) {
+        if (error.message === "Unauthorized") return;
+      }
+    }
+    for (const item of pending.filter((item) => item.type === "gsubz_purchase" && String(item.metadata?.category || "").toLowerCase() === "games").slice(0, 2)) {
+      try {
+        const result = await apiRequest(`/services/gsubz/game-orders/${encodeURIComponent(item.reference)}`);
+        if (result.status && result.status !== "pending") {
+          changed = true;
+          updateCurrentReceiptStatus(item.reference, result.status);
+          if (result.status === "reversed" || result.status === "failed") refundReceived = true;
+        }
+      } catch (error) { if (error.message === "Unauthorized") return; }
+    }
+    if (changed) {
+      const data = await apiRequest("/wallet/transactions");
+      const updated = Array.isArray(data.transactions) ? data.transactions : [];
+      historyTransactions = updated;
+      renderRecentTransactions(updated);
+      renderAllTransactions(updated);
+      if (refundReceived) await Promise.all([loadWallet(), loadProfile()]);
+    }
+  } finally {
+    pendingServiceReconcileRunning = false;
+  }
+}
+
+window.addEventListener("online", () => {
+  lastPendingWalletReconcileAt = 0;
+  lastPendingServiceReconcileAt = 0;
+  loadTransactions();
+});
+
+setInterval(() => {
+  if (document.visibilityState !== "visible") return;
+  if (hasPendingWalletFunding || hasPendingTransactions) {
+    loadTransactions();
+  } else if (hasRecentGsubzTransactions && Date.now() - lastFinalStatusRefreshAt >= 30000) {
+    lastFinalStatusRefreshAt = Date.now();
+    loadTransactions();
+  }
+}, 10000);
+
 async function loadTransactions() {
   try {
     const data = await apiRequest("/wallet/transactions");
@@ -413,10 +645,38 @@ async function loadTransactions() {
     const transactions = Array.isArray(data.transactions)
       ? data.transactions
       : [];
+    const previousStatuses = new Map(historyTransactions.map((item) => [String(item.reference || ""), String(item.status || "").toLowerCase()]));
+    const changedStatuses = transactions.filter((item) => {
+      const previous = previousStatuses.get(String(item.reference || ""));
+      return previous && previous !== String(item.status || "").toLowerCase();
+    });
+    const lateRefundDetected = changedStatuses.some((item) =>
+      ["failed", "reversed"].includes(String(item.status || "").toLowerCase()) &&
+      ["pending", "successful"].includes(previousStatuses.get(String(item.reference || "")))
+    );
 
+    hasPendingWalletFunding = transactions.some((item) =>
+      item.type === "wallet_funding" && String(item.status || "").toLowerCase() === "pending" && item.reference
+    );
+    hasPendingTransactions = transactions.some((item) =>
+      String(item.status || "").toLowerCase() === "pending" && item.reference
+    );
+    hasRecentGsubzTransactions = transactions.some((item) =>
+      ["data_purchase", "airtime_purchase", "bill_payment", "gsubz_purchase"].includes(item.type) &&
+      item.createdAt && Date.now() - new Date(item.createdAt).getTime() < 7 * 24 * 60 * 60 * 1000
+    );
+
+    for (const item of changedStatuses) updateCurrentReceiptStatus(item.reference, item.status);
     historyTransactions = transactions;
     renderRecentTransactions(transactions);
     renderAllTransactions(transactions);
+
+    if (lateRefundDetected) {
+      await Promise.all([loadWallet(), loadProfile()]);
+      showToast("A provider refund was received and your wallet has been updated.", "success");
+    }
+    reconcilePendingWalletFunding(transactions);
+    reconcilePendingServiceTransactions(transactions);
   } catch (error) {
     if (error.message !== "Unauthorized") {
       showToast(error.message, "error");
@@ -497,6 +757,10 @@ const statusMap = {
   failed: {
     label: "Failed",
     icon: `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="m9 9 6 6M15 9l-6 6"></path></svg>`
+  },
+  reversed: {
+    label: "Reversed",
+    icon: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11a5 5 0 0 1 0 10h-1"></path><path d="m7 4-3 3 3 3"></path><path d="M14 17h-1"></path></svg>`
   },
   fail: {
     label: "Failed",
@@ -739,6 +1003,7 @@ const DATA_CATEGORIES = {
     { id: "mtn_gifting", label: "MTN Gifting Data" },
   ],
   AIRTEL: [
+    { id: "airtel_cg", label: "Airtel Corporate Gifting Data" },
     { id: "airtel_sme", label: "Airtel SME Data" },
     { id: "airtel_gifting", label: "Airtel Gifting Data" },
   ],
@@ -866,7 +1131,6 @@ function showPurchaseReceipt({
   amount = 0,
   reference = "",
   providerReference = "",
-  walletBalance = 0,
 }) {
   const modal = $("receiptModal");
   if (!modal) return;
@@ -886,6 +1150,10 @@ function showPurchaseReceipt({
       text: "⏳ Transaction Pending",
       className: "pending",
     },
+    reversed: {
+      text: "↩ Purchase Reversed",
+      className: "failed",
+    },
   };
 
   const currentStatus = statusMap[status] || statusMap.pending;
@@ -903,8 +1171,6 @@ function showPurchaseReceipt({
 
   $("receiptDate").textContent = new Date().toLocaleString();
 
-  $("receiptBalance").textContent = money(walletBalance);
-
   currentReceipt = {
     status,
     phone,
@@ -913,11 +1179,27 @@ function showPurchaseReceipt({
     amount,
     reference,
     providerReference,
-    walletBalance,
     date: $("receiptDate").textContent,
   };
 
   modal.classList.add("show");
+}
+
+function updateCurrentReceiptStatus(reference, status) {
+  if (!currentReceipt || !reference || currentReceipt.reference !== reference) return;
+  const labels = {
+    successful: ["✓ Purchase Successful", ""],
+    failed: ["❌ Purchase Failed", "failed"],
+    pending: ["⏳ Transaction Pending", "pending"],
+    reversed: ["↩ Purchase Reversed", "failed"],
+  };
+  const [label, className] = labels[status] || labels.pending;
+  currentReceipt.status = status;
+  const statusElement = $("receiptStatus");
+  if (statusElement) {
+    statusElement.textContent = label;
+    statusElement.className = `receipt-status ${className}`;
+  }
 }
 
 function closePurchaseReceipt() {
@@ -931,7 +1213,7 @@ function createPurchaseReceiptImage(receipt) {
   return new Promise((resolve, reject) => {
     const canvas = document.createElement("canvas");
     canvas.width = 900;
-    canvas.height = 1040;
+    canvas.height = 960;
     const ctx = canvas.getContext("2d");
     if (!ctx) return reject(new Error("Canvas is not available"));
     const rounded = (x, y, width, height, radius, color) => {
@@ -942,7 +1224,7 @@ function createPurchaseReceiptImage(receipt) {
     };
     ctx.fillStyle = "#eef3fa";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    rounded(52, 44, 796, 952, 30, "#ffffff");
+    rounded(52, 44, 796, 872, 30, "#ffffff");
     rounded(52, 44, 796, 220, 30, "#155eef");
     ctx.fillStyle = "#ffffff";
     ctx.font = "800 36px system-ui, sans-serif";
@@ -950,9 +1232,9 @@ function createPurchaseReceiptImage(receipt) {
     ctx.font = "500 24px system-ui, sans-serif";
     ctx.fillStyle = "#dbeafe";
     ctx.fillText("Transaction Receipt", 92, 160);
-    const statusText = receipt.status === "successful" ? "PURCHASE SUCCESSFUL" : receipt.status === "failed" ? "PURCHASE FAILED" : "TRANSACTION PENDING";
-    const statusColor = receipt.status === "successful" ? "#15803d" : receipt.status === "failed" ? "#b91c1c" : "#a16207";
-    const statusBg = receipt.status === "successful" ? "#dcfce7" : receipt.status === "failed" ? "#fee2e2" : "#fef3c7";
+    const statusText = receipt.status === "successful" ? "PURCHASE SUCCESSFUL" : receipt.status === "failed" ? "PURCHASE FAILED" : receipt.status === "reversed" ? "PURCHASE REVERSED" : "TRANSACTION PENDING";
+    const statusColor = receipt.status === "successful" ? "#15803d" : ["failed", "reversed"].includes(receipt.status) ? "#b91c1c" : "#a16207";
+    const statusBg = receipt.status === "successful" ? "#dcfce7" : ["failed", "reversed"].includes(receipt.status) ? "#fee2e2" : "#fef3c7";
     rounded(92, 190, 340, 44, 22, statusBg);
     ctx.fillStyle = statusColor;
     ctx.font = "800 17px system-ui, sans-serif";
@@ -966,7 +1248,7 @@ function createPurchaseReceiptImage(receipt) {
     const rows = [
       ["Phone", receipt.phone], ["Network", receipt.network], ["Service", receipt.plan],
       ["Reference", receipt.reference], ["Provider reference", receipt.providerReference || "—"],
-      ["Date & time", receipt.date], ["Wallet balance", money(receipt.walletBalance)],
+      ["Date & time", receipt.date],
     ];
     let y = 452;
     rows.forEach(([label, value]) => {
@@ -988,7 +1270,7 @@ function createPurchaseReceiptImage(receipt) {
     ctx.textAlign = "center";
     ctx.fillStyle = "#64748b";
     ctx.font = "500 17px system-ui, sans-serif";
-    ctx.fillText("Thank you for using MAMU DATA SUB", 450, 958);
+    ctx.fillText("Thank you for using MAMU DATA SUB", 450, 884);
     canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("Could not render receipt image")), "image/png");
   });
 }
@@ -999,7 +1281,7 @@ function showHistoryTransaction(transaction) {
   const statusLabels = { successful: "✓ Transaction Successful", success: "✓ Transaction Successful", failed: "❌ Transaction Failed", reversed: "↩ Transaction Reversed", pending: "⏳ Transaction Pending" };
   const statusEl = $("receiptStatus");
   statusEl.textContent = statusLabels[status] || "⏳ Transaction Pending";
-  statusEl.className = `receipt-status ${status === "failed" ? "failed" : status === "pending" ? "pending" : ""}`;
+  statusEl.className = `receipt-status ${status === "failed" ? "failed" : status === "pending" ? "pending" : status === "reversed" ? "reversed" : ""}`;
   const meta = transaction.metadata && typeof transaction.metadata === "object" ? transaction.metadata : {};
   $("receiptPhone").textContent = meta.phone || meta.recipient || "—";
   $("receiptNetwork").textContent = meta.network || "—";
@@ -1008,8 +1290,7 @@ function showHistoryTransaction(transaction) {
   $("receiptReference").textContent = transaction.reference || "—";
   $("receiptProviderReference").textContent = meta.providerReference || meta.provider_reference || "—";
   $("receiptDate").textContent = formatDateTime(transaction.createdAt) || "—";
-  $("receiptBalance").textContent = "—";
-  currentReceipt = { status, phone: $("receiptPhone").textContent, network: $("receiptNetwork").textContent, plan: $("receiptPlan").textContent, amount: transaction.amount, reference: transaction.reference || "", providerReference: $("receiptProviderReference").textContent, walletBalance: 0, date: $("receiptDate").textContent };
+  currentReceipt = { status, phone: $("receiptPhone").textContent, network: $("receiptNetwork").textContent, plan: $("receiptPlan").textContent, amount: transaction.amount, reference: transaction.reference || "", providerReference: $("receiptProviderReference").textContent, date: $("receiptDate").textContent };
   $("receiptModal")?.classList.add("show");
 }
 
@@ -1058,9 +1339,78 @@ function setupDataPurchase() {
   const pinInput = $("dataPurchasePinInput");
   const pinMessage = $("dataPurchasePinMessage");
   const confirmButton = $("confirmDataPurchasePin");
+  const phoneInput = $("dataPhone");
+  const phoneHistory = $("dataPhoneHistory");
   let pendingPurchase = null;
 
   if (!purchaseButton || !modal || !pinInput || !confirmButton) return;
+
+  let phoneHistoryLoaded = false;
+  let phoneHistoryLoading = null;
+
+  const loadPastDataPhoneHistory = async () => {
+    if (phoneHistoryLoaded || phoneHistoryLoading) return phoneHistoryLoading;
+    phoneHistoryLoading = (async () => {
+      try {
+        const data = await apiRequest("/data/phone-history");
+        const savedPhones = Array.isArray(data.phones) ? data.phones : [];
+        saveRecentDataPhones([...getRecentDataPhones(), ...savedPhones]);
+        phoneHistoryLoaded = true;
+        renderPhoneHistory();
+      } catch (_) {
+        // Keep any locally saved numbers and retry the server history next time.
+      } finally {
+        phoneHistoryLoading = null;
+      }
+    })();
+    return phoneHistoryLoading;
+  };
+
+  const renderPhoneHistory = () => {
+    if (!phoneInput || !phoneHistory) return;
+    const query = phoneInput.value.replace(/\D/g, "");
+    const phones = getRecentDataPhones().filter((phone) => !query || phone.includes(query));
+    if (!phones.length) {
+      phoneHistory.hidden = true;
+      phoneInput.setAttribute("aria-expanded", "false");
+      phoneHistory.innerHTML = "";
+      return;
+    }
+    phoneHistory.innerHTML = `${query ? "" : '<div class="phone-history-title">Recent numbers</div>'}${phones.map((phone) => `<button class="phone-history-option" type="button" role="option" data-saved-phone="${phone}">${phone}</button>`).join("")}`;
+    phoneHistory.hidden = false;
+    phoneInput.setAttribute("aria-expanded", "true");
+  };
+
+  phoneInput?.addEventListener("focus", () => {
+    renderPhoneHistory();
+    loadPastDataPhoneHistory();
+  });
+  phoneInput?.addEventListener("input", () => {
+    queuePinPrompt();
+    renderPhoneHistory();
+  });
+  const hidePhoneHistoryIfUnfocused = () => {
+    setTimeout(() => {
+      const activeElement = document.activeElement;
+      if (activeElement === phoneInput || phoneHistory?.contains(activeElement)) return;
+      if (phoneHistory) phoneHistory.hidden = true;
+      phoneInput?.setAttribute("aria-expanded", "false");
+    }, 0);
+  };
+  phoneInput?.addEventListener("blur", hidePhoneHistoryIfUnfocused);
+  phoneHistory?.addEventListener("focusout", hidePhoneHistoryIfUnfocused);
+  phoneHistory?.addEventListener("pointerdown", (event) => {
+    if (event.target.closest("[data-saved-phone]")) event.preventDefault();
+  });
+  phoneHistory?.addEventListener("click", (event) => {
+    const option = event.target.closest("[data-saved-phone]");
+    if (!option || !phoneInput) return;
+    phoneInput.value = option.dataset.savedPhone || "";
+    phoneHistory.hidden = true;
+    phoneInput.setAttribute("aria-expanded", "false");
+    phoneInput.focus();
+    queuePinPrompt();
+  });
 
   const openPinPrompt = () => {
     const phone = $("dataPhone")?.value.trim();
@@ -1106,7 +1456,6 @@ function setupDataPurchase() {
     pendingPurchase = null;
   };
   purchaseButton.addEventListener("click", openPinPrompt);
-  $("dataPhone")?.addEventListener("input", queuePinPrompt);
   $("dataPlan")?.addEventListener("change", queuePinPrompt);
 
   $("cancelDataPurchasePin")?.addEventListener("click", () => {
@@ -1136,6 +1485,7 @@ function setupDataPurchase() {
     const { phone, planId, selectedPlan } = pendingPurchase;
     setButtonLoading(confirmButton, true, "Processing...");
     try {
+      rememberDataPhone(phone);
       const data = await apiRequest("/data/purchase", {
         method: "POST",
         body: JSON.stringify({ planId, phone, pin }),
@@ -1150,7 +1500,6 @@ function setupDataPurchase() {
         amount: selectedPlan ? Number(selectedPlan.sellingPrice || 0) : 0,
         reference: data.reference || "",
         providerReference: data.providerReference || "",
-        walletBalance: Number(data.walletBalance || 0),
       });
       showToast(data.message || "Data purchase request submitted successfully.", "success");
       $("dataPhone").value = "";
@@ -1162,14 +1511,13 @@ function setupDataPurchase() {
       modal.classList.remove("active");
       pendingPurchase = null;
       showPurchaseReceipt({
-        status: error.status || "failed",
+        status: error.networkError ? "pending" : error.status || "failed",
         phone,
         network: selectedPlan ? networkName(selectedPlan) : "—",
         plan: selectedPlan?.plan || "Data Plan",
         amount: selectedPlan ? Number(selectedPlan.sellingPrice || 0) : 0,
         reference: error.reference || "",
         providerReference: error.providerReference || "",
-        walletBalance: Number(error.walletBalance || 0),
       });
       showToast(error.message || "Data purchase failed.", "error");
     } finally {
@@ -1250,7 +1598,34 @@ function setupServicePurchasePinPrompt() {
 function setupAirtimePurchase() {
   const button = $("purchaseAirtimeBtn");
   if (!button) return;
+  const phoneInput = $("airtimePhone");
+  const phoneHistory = $("airtimePhoneHistory");
   let selectedNetwork = "";
+  let phoneHistoryLoaded = false;
+  let phoneHistoryLoading = null;
+
+  const renderPhoneHistory = () => {
+    if (!phoneInput || !phoneHistory) return;
+    const query = phoneInput.value.replace(/\D/g, "");
+    const phones = getRecentAirtimePhones().filter((phone) => !query || phone.includes(query));
+    if (!phones.length) {
+      phoneHistory.hidden = true; phoneInput.setAttribute("aria-expanded", "false"); phoneHistory.innerHTML = ""; return;
+    }
+    phoneHistory.innerHTML = `${query ? "" : '<div class="phone-history-title">Recent numbers</div>'}${phones.map((phone) => `<button class="phone-history-option" type="button" role="option" data-airtime-saved-phone="${phone}">${phone}</button>`).join("")}`;
+    phoneHistory.hidden = false; phoneInput.setAttribute("aria-expanded", "true");
+  };
+  const loadPhoneHistory = async () => {
+    if (phoneHistoryLoaded || phoneHistoryLoading) return phoneHistoryLoading;
+    phoneHistoryLoading = (async () => {
+      try {
+        const data = await apiRequest("/airtime/phone-history");
+        saveRecentAirtimePhones([...getRecentAirtimePhones(), ...(Array.isArray(data.phones) ? data.phones : [])]);
+        phoneHistoryLoaded = true; renderPhoneHistory();
+      } catch (_) { /* Keep local numbers and retry on the next focus. */ }
+      finally { phoneHistoryLoading = null; }
+    })();
+    return phoneHistoryLoading;
+  };
 
   const maybePrompt = (proceed = false) => {
     const phone = $("airtimePhone")?.value.trim() || "";
@@ -1260,19 +1635,20 @@ function setupAirtimePurchase() {
       ready, details: `Airtime · ${phone} · ${money(amount)}`, button, proceed,
       onConfirm: async (pin) => {
         $("airtimePin").value = pin;
+        rememberAirtimePhone(phone);
         try {
           setButtonLoading(button, true);
           const data = await apiRequest("/airtime/purchase", { method:"POST", body:JSON.stringify({ serviceID:selectedNetwork, phone, amount, pin }) });
-          showPurchaseReceipt({ status:data.status || "successful", phone, network:({ mtn:"MTN", airtel:"Airtel", glo:"Glo", etisalat:"9mobile", "9mobile":"9mobile" })[selectedNetwork] || selectedNetwork, plan:"Airtime Top-up", amount, reference:data.reference || "", providerReference:data.providerReference || "", walletBalance:Number(data.walletBalance || 0) });
+          showPurchaseReceipt({ status:data.status || "successful", phone, network:({ mtn:"MTN", airtel:"Airtel", glo:"Glo", etisalat:"9mobile", "9mobile":"9mobile" })[selectedNetwork] || selectedNetwork, plan:"Airtime Top-up", amount, reference:data.reference || "", providerReference:data.providerReference || "" });
           showToast(data.message || "Airtime purchase submitted successfully.", data.status === "pending" ? "error" : "success");
           $("airtimePhone").value = ""; $("airtimeAmount").value = ""; $("airtimePin").value = "";
           selectedNetwork = "";
           document.querySelectorAll("[data-airtime-network]").forEach((item) => item.classList.remove("selected"));
-          maybePrompt();
+          maybePrompt(true);
           await refreshHome(); await loadTransactions();
           return true;
         } catch (error) {
-          showPurchaseReceipt({ status:error.status || "failed", phone, network:({ mtn:"MTN", airtel:"Airtel", glo:"Glo", etisalat:"9mobile", "9mobile":"9mobile" })[selectedNetwork] || selectedNetwork, plan:"Airtime Top-up", amount, reference:error.reference || "", providerReference:error.providerReference || "", walletBalance:Number(error.walletBalance || 0) });
+          showPurchaseReceipt({ status:error.networkError ? "pending" : error.status || "failed", phone, network:({ mtn:"MTN", airtel:"Airtel", glo:"Glo", etisalat:"9mobile", "9mobile":"9mobile" })[selectedNetwork] || selectedNetwork, plan:"Airtime Top-up", amount, reference:error.reference || "", providerReference:error.providerReference || "" });
           showToast(error.message || "Airtime purchase failed.", "error");
           return true;
         }
@@ -1281,7 +1657,50 @@ function setupAirtimePurchase() {
     });
   };
 
-  button.addEventListener("click", () => maybePrompt(true));
+  const openPinPrompt = () => {
+    const phone = phoneInput?.value.trim() || "";
+    const amount = Number($("airtimeAmount")?.value);
+    if (!selectedNetwork) {
+      showToast("Choose an airtime network first.", "error");
+      return;
+    }
+    if (!/^\d{10,15}$/.test(phone)) {
+      showToast("Enter a valid phone number first.", "error");
+      phoneInput?.focus();
+      return;
+    }
+    if (!Number.isFinite(amount) || amount < 100 || amount > 50000) {
+      showToast("Enter an airtime amount between ₦100 and ₦50,000.", "error");
+      $("airtimeAmount")?.focus();
+      return;
+    }
+
+    // Prepare the pending purchase action, then open the same PIN dialog used by other services.
+    maybePrompt();
+    $("servicePurchasePinDetails").textContent = `Airtime · ${phone} · ${money(amount)}. Enter your transaction PIN to continue.`;
+    $("servicePurchasePinInput").value = "";
+    $("servicePurchasePinMessage").textContent = "";
+    $("servicePurchasePinMessage").className = "pin-prompt-message";
+    $("servicePurchasePinModal").classList.add("active");
+    setTimeout(() => $("servicePurchasePinInput")?.focus(), 50);
+  };
+
+  button.addEventListener("click", openPinPrompt);
+  phoneInput?.addEventListener("focus", () => { renderPhoneHistory(); loadPhoneHistory(); });
+  phoneInput?.addEventListener("input", () => { renderPhoneHistory(); maybePrompt(); });
+  phoneHistory?.addEventListener("pointerdown", (event) => {
+    const option = event.target.closest("[data-airtime-saved-phone]");
+    if (!option) return;
+    event.preventDefault();
+    phoneInput.value = option.dataset.airtimeSavedPhone || "";
+    phoneHistory.hidden = true; phoneInput.setAttribute("aria-expanded", "false");
+    maybePrompt();
+  });
+  phoneInput?.addEventListener("blur", () => setTimeout(() => {
+    if (!phoneHistory?.contains(document.activeElement)) {
+      phoneHistory.hidden = true; phoneInput.setAttribute("aria-expanded", "false");
+    }
+  }, 120));
   document.querySelectorAll("[data-airtime-network]").forEach((card) => {
     card.addEventListener("click", () => {
       selectedNetwork = card.dataset.airtimeNetwork || "";
@@ -1290,7 +1709,7 @@ function setupAirtimePurchase() {
       maybePrompt();
     });
   });
-  ["airtimePhone", "airtimeAmount"].forEach((id) => $(id)?.addEventListener("input", maybePrompt));
+  $("airtimeAmount")?.addEventListener("input", () => maybePrompt());
 }
 
 /* =========================================================
@@ -1685,22 +2104,43 @@ function setupReferralCopy() {
    FUND WALLET
    ========================================================= */
 function setupGenerateAccountNumber() {
-  const button = $("generateAccountNumberBtn");
+  const button = $("confirmDashboardFundingBtn");
+  const methodButtons = [...document.querySelectorAll("[data-funding-method]")];
+  const amountPanel = $("dashboardFundingAmountPanel");
   const modal = $("paystackTransferModal");
+  let selectedFundingMethod = null;
   let activeReference = null;
   let pollingReference = null;
   let checkingReference = null;
 
-  if (!button || !modal) return;
+  if (!button || !modal || !amountPanel || !methodButtons.length) return;
+
+  methodButtons.forEach((methodButton) => {
+    methodButton.addEventListener("click", () => {
+      selectedFundingMethod = methodButton.dataset.fundingMethod;
+      methodButtons.forEach((option) => {
+        const selected = option === methodButton;
+        option.classList.toggle("selected", selected);
+        option.setAttribute("aria-pressed", String(selected));
+      });
+      amountPanel.hidden = false;
+      const amount = $("dashboardFundingAmount");
+      amount?.focus();
+      const status = $("generateAccountStatus");
+      if (status) status.textContent = selectedFundingMethod === "opay"
+        ? "Paystack will open its bank checkout, where you can choose OPay."
+        : "Paystack will generate a temporary account. Transfer to it from your bank app.";
+    });
+  });
 
   const closeModal = () => {
     modal.classList.remove("active");
     if (activeReference) {
       const status = $("generateAccountStatus");
-      if (status) status.textContent = "Payment popup closed. Paystack status checks will continue until the transfer is confirmed.";
+      if (status) status.textContent = "Transfer popup closed. Paystack status checks will continue until the transfer is confirmed.";
     }
   };
-  $("cancelPaystackTransferPayment")?.addEventListener("click", closeModal);
+  $("paystackTransferDoneBtn")?.addEventListener("click", closeModal);
   modal.addEventListener("click", (event) => {
     if (event.target === modal) closeModal();
   });
@@ -1716,19 +2156,11 @@ function setupGenerateAccountNumber() {
     }
   });
 
-  const verifyTransferStatus = async (reference, manual = false) => {
+  const verifyTransferStatus = async (reference) => {
     if (activeReference !== reference) return;
-    if (checkingReference === reference) {
-      if (manual) $("paystackTransferStatus").textContent = "Payment status: Already checking with Paystack…";
-      return;
-    }
+    if (checkingReference === reference) return;
 
     checkingReference = reference;
-    const checkButton = $("paystackTransferSentBtn");
-    if (manual && checkButton) {
-      checkButton.disabled = true;
-      checkButton.textContent = "Checking with Paystack…";
-    }
 
     try {
       const result = await apiRequest(`/payment/verify/${encodeURIComponent(reference)}`);
@@ -1741,7 +2173,6 @@ function setupGenerateAccountNumber() {
         return;
       }
       $("paystackTransferStatus").textContent = `Payment status: ${result.paymentStatus === "pending_bank_transfer" ? "Waiting for Paystack confirmation" : result.paymentStatus || "Waiting for transfer"}.`;
-      if (manual) showToast("Paystack has not confirmed the transfer yet.", "success");
     } catch (error) {
       if (error.message === "Unauthorized") {
         activeReference = null;
@@ -1753,19 +2184,11 @@ function setupGenerateAccountNumber() {
         return;
       }
       $("paystackTransferStatus").textContent = "Payment status: Waiting for transfer confirmation. Checking again…";
-      if (manual) showToast("Could not check Paystack yet. The app will try again automatically.", "error");
     } finally {
       if (checkingReference === reference) checkingReference = null;
-      if (manual && checkButton) {
-        checkButton.disabled = activeReference !== reference;
-        checkButton.textContent = "I've sent the money";
-      }
     }
   };
 
-  $("paystackTransferSentBtn")?.addEventListener("click", () => {
-    if (activeReference) verifyTransferStatus(activeReference, true);
-  });
 
   const pollPayment = async (reference) => {
     if (pollingReference === reference) return;
@@ -1781,14 +2204,31 @@ function setupGenerateAccountNumber() {
   button.addEventListener("click", async () => {
     const amount = Number($("dashboardFundingAmount")?.value);
     const status = $("generateAccountStatus");
+    if (!selectedFundingMethod) {
+      showToast("Choose OPay or Bank Transfer first.", "error");
+      return;
+    }
     if (!Number.isFinite(amount) || amount < 100) {
       showToast("Minimum funding amount is ₦100.", "error");
       return;
     }
 
-    setButtonLoading(button, true, "Generating account…");
-    if (status) status.textContent = "Requesting transfer details from Paystack…";
+    setButtonLoading(button, true, "Preparing payment…");
     try {
+      if (selectedFundingMethod === "opay") {
+        if (status) status.textContent = "Opening Paystack bank checkout for OPay…";
+        const checkout = await apiRequest("/payment/initialize", {
+          method: "POST",
+          body: JSON.stringify({ amount, method: "opay" }),
+        });
+        if (!checkout.success || !checkout.reference || !checkout.authorizationUrl) {
+          throw new Error(checkout.message || "Paystack did not return a checkout link.");
+        }
+        window.location.href = checkout.authorizationUrl;
+        return;
+      }
+
+      if (status) status.textContent = "Requesting a temporary Paystack transfer account…";
       const result = await apiRequest("/payment/bank-transfer/initialize", {
         method: "POST",
         body: JSON.stringify({ amount }),
@@ -1799,6 +2239,8 @@ function setupGenerateAccountNumber() {
       }
 
       activeReference = result.reference;
+      $("paystackTransferTitle").textContent = "Bank transfer";
+      $("paystackTransferInstructions").textContent = "Transfer the exact amount below from your bank app to this temporary Paystack account. Your wallet will be credited automatically after Paystack confirms the payment.";
       $("paystackTransferBank").textContent = transfer.bankName;
       $("paystackTransferName").textContent = transfer.accountName || "Not provided by Paystack";
       $("paystackTransferAccount").textContent = transfer.accountNumber;
@@ -1808,13 +2250,13 @@ function setupGenerateAccountNumber() {
         : "Not provided by Paystack";
       $("paystackTransferStatus").textContent = `Payment status: ${result.paymentStatus || "Waiting for transfer"}.`;
       modal.classList.add("active");
-      if (status) status.textContent = "Transfer account generated. Complete the transfer shown in the popup.";
+      if (status) status.textContent = "Temporary Paystack account generated. Transfer from your bank app to continue.";
       pollPayment(result.reference);
     } catch (error) {
-      if (status) status.textContent = error.message || "Could not generate a transfer account.";
-      showToast(error.message || "Could not generate a transfer account.", "error");
+      if (status) status.textContent = error.message || "Could not prepare this payment.";
+      showToast(error.message || "Could not prepare this payment.", "error");
     } finally {
-      setButtonLoading(button, false, "Generate Account Number");
+      setButtonLoading(button, false, "Confirm");
     }
   });
 }
@@ -1933,7 +2375,8 @@ function setupAppLock() {
       const data = await securityFetch("/passkey/status");
       biometricEnabled = data.enabled;
       biometricButton.hidden = !biometricEnabled;
-      biometricButton.textContent = "Unlock with fingerprint or Face ID";
+      biometricButton.setAttribute("aria-label", "Unlock with fingerprint or Face ID");
+      biometricButton.title = "Unlock with fingerprint or Face ID";
     } catch (_) { biometricButton.hidden = true; }
   };
   refreshBiometricStatus();
@@ -1966,7 +2409,9 @@ function setupAppLock() {
     if (document.hidden || !getToken() || locked) return;
     let shouldLock = false;
     try {
-      shouldLock = localStorage.getItem(APP_LOCK_STATE_KEY) === "1";
+      const awayAt = Number(localStorage.getItem(APP_LOCK_KEY)) || 0;
+      shouldLock = localStorage.getItem(APP_LOCK_STATE_KEY) === "1" ||
+        (awayAt > 0);
       if (!shouldLock) localStorage.removeItem(APP_LOCK_KEY);
     } catch (_) {}
     if (shouldLock) setLocked(true);
@@ -1995,7 +2440,8 @@ function setupAppLock() {
   screen.querySelector('[data-lock-action="clear"]')?.addEventListener("click", () => { input.value = ""; updateDots(); });
   screen.querySelector('[data-lock-action="delete"]')?.addEventListener("click", () => { input.value = input.value.slice(0, -1); updateDots(); });
 
-  $("appLockLogout")?.addEventListener("click", () => {
+  $("appLockLogout")?.addEventListener("click", async () => {
+    if (!(await window.mamuConfirmSignOut())) return;
     try { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem("mamu_user"); localStorage.removeItem(APP_LOCK_KEY); localStorage.removeItem(APP_LOCK_STATE_KEY); } catch (_) {}
     window.location.href = "./login.html";
   });
@@ -2051,7 +2497,8 @@ function setupAppLock() {
 }
 
 function setupSignOut() {
-  const signOut = () => {
+  const signOut = async () => {
+    if (!(await window.mamuConfirmSignOut())) return;
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem("mamu_user");
     currentUser = null;
@@ -2081,6 +2528,7 @@ function setupSettings() {
     $("resetTransactionPinBtn")?.click();
   });
 
+  setupTwoFactorSettings();
   setupBiometricSettings();
 
   $("settingsSupportBtn")?.addEventListener("click", () => {
@@ -2090,6 +2538,101 @@ function setupSettings() {
   $("settingsSignOutBtn")?.addEventListener("click", () => {
     $("signOutBtn")?.click();
   });
+}
+
+function setupTwoFactorSettings() {
+  const settingsButton = $("settingsTwoFactorBtn");
+  const status = $("settingsTwoFactorStatus");
+  const modal = $("twoFactorSettingsModal");
+  const description = $("twoFactorDescription");
+  const enableFields = $("twoFactorEnableFields");
+  const disableFields = $("twoFactorDisableFields");
+  const message = $("twoFactorMessage");
+  const enablePassword = $("twoFactorEnablePassword");
+  const disablePassword = $("twoFactorDisablePassword");
+  const enableButton = $("enableTwoFactorBtn");
+  const disableButton = $("disableTwoFactorBtn");
+  if (!settingsButton || !modal) return;
+
+  let enabled = false;
+  const showMessage = (text, type = "error") => {
+    message.textContent = text;
+    message.className = type === "success" ? "success-message" : "error-message";
+  };
+  const refreshStatus = async () => {
+    try {
+      const result = await apiRequest("/security/two-factor/status");
+      enabled = Boolean(result.enabled);
+      status.textContent = enabled
+        ? `On — login codes go to ${result.emailHint || "your email"}`
+        : "Off — password-only login";
+      settingsButton.setAttribute("aria-label", `Email two-step verification ${enabled ? "on" : "off"}`);
+    } catch (error) {
+      status.textContent = error.message || "Could not load verification status";
+    }
+  };
+  const closeModal = () => {
+    modal.classList.remove("show");
+    modal.setAttribute("aria-hidden", "true");
+    enablePassword.value = "";
+    disablePassword.value = "";
+    showMessage("");
+  };
+
+  settingsButton.addEventListener("click", async () => {
+    showMessage("");
+    enableFields.hidden = enabled;
+    disableFields.hidden = !enabled;
+    description.textContent = enabled
+      ? "Enter your login password to turn off email verification. Password-only login will then be restored."
+      : "When enabled, a one-time code will be sent to your account email after your password at login. Enter your login password to turn it on.";
+    enablePassword.value = "";
+    disablePassword.value = "";
+    modal.classList.add("show");
+    modal.setAttribute("aria-hidden", "false");
+  });
+  $("cancelTwoFactorBtn")?.addEventListener("click", closeModal);
+  modal.addEventListener("click", (event) => { if (event.target === modal) closeModal(); });
+
+  enableButton?.addEventListener("click", async () => {
+    enableButton.disabled = true;
+    enableButton.textContent = "Turning on…";
+    try {
+      await apiRequest("/security/two-factor/enable", {
+        method: "POST",
+        body: JSON.stringify({ password: enablePassword.value }),
+      });
+      closeModal();
+      await refreshStatus();
+      showToast("Email two-step verification is on.", "success");
+    } catch (error) {
+      showMessage(error.message || "Could not turn on email verification.");
+    } finally {
+      enableButton.disabled = false;
+      enableButton.textContent = "Turn on email verification";
+    }
+  });
+
+  disableButton?.addEventListener("click", async () => {
+    disableButton.disabled = true;
+    disableButton.textContent = "Turning off…";
+    try {
+      await apiRequest("/security/two-factor/disable", {
+        method: "POST",
+        body: JSON.stringify({ password: disablePassword.value }),
+      });
+      closeModal();
+      await refreshStatus();
+      showToast("Email two-step verification is off.", "success");
+    } catch (error) {
+      showMessage(error.message || "Could not turn off email verification.");
+    } finally {
+      disableButton.disabled = false;
+      disableButton.textContent = "Turn off email verification";
+    }
+  });
+
+  refreshStatus();
 }
 
 function setupBiometricSettings() {
@@ -2470,29 +3013,69 @@ async function initApp() {
   });
   setupReferralCopy();
  
+async function pollPaystackCallback(reference) {
+  const deadline = Date.now() + 120000;
+  const retryDelays = [2000, 3000, 5000, 8000, 10000];
+  let attempt = 0;
+
+  while (Date.now() < deadline) {
+    const delay = retryDelays[Math.min(attempt, retryDelays.length - 1)];
+    await new Promise((resolve) => setTimeout(resolve, delay));
+
+    try {
+      const result = await apiRequest(
+        `/payment/verify/${encodeURIComponent(reference)}`
+      );
+      if (!result.pending) return result;
+    } catch (error) {
+      if (
+        error.message === "Unauthorized" ||
+        error.message === "Payment failed" ||
+        error.message === "Payment transaction not found" ||
+        error.paymentStatus === "reversed" ||
+        error.manualReviewRequired
+      ) {
+        throw error;
+      }
+      console.warn("Paystack callback retry:", error.message);
+    }
+
+    attempt += 1;
+  }
+
+  return null;
+}
+
 async function handlePaystackCallback() {
   const params = new URLSearchParams(window.location.search);
   const reference = params.get("reference") || params.get("trxref");
 
-if (!reference) {
-  return;
-}
+  if (!reference) return;
 
   showToast("Verifying your payment...", "success");
 
   try {
-    const result = await apiRequest(
+    let result = await apiRequest(
       `/payment/verify/${encodeURIComponent(reference)}`
     );
 
     if (result.pending) {
-      showToast("Paystack yana tabbatar da biyan. Wallet zai sabunta idan an tabbatar.", "success");
+      showToast("Paystack yana tabbatar da biyan. Ana sake dubawa yanzu.", "success");
+      result = await pollPaystackCallback(reference);
+    }
+
+    if (!result) {
+      showToast(
+        "Payment is still being confirmed. Check Transactions shortly; please do not pay again.",
+        "error"
+      );
+      await loadTransactions();
       return;
     }
 
     if (result.success) {
       showToast(
-        `Wallet funded successfully: ₦${Number(result.amount || 0).toLocaleString()}`,
+        `Wallet funded successfully: ${String.fromCharCode(0x20a6)}${Number(result.amount || 0).toLocaleString()}`,
         "success"
       );
 
@@ -2501,7 +3084,7 @@ if (!reference) {
       await loadTransactions();
 
       window.history.replaceState(
-        {},
+        { ...(window.history.state || {}) },
         document.title,
         window.location.pathname
       );
@@ -2566,7 +3149,8 @@ function setupSideMenu() {
   const menuOverlay = $("menuOverlay");
   const logoutBtn = $("logoutBtn");
 
-logoutBtn?.addEventListener("click", () => {
+logoutBtn?.addEventListener("click", async () => {
+  if (!(await window.mamuConfirmSignOut())) return;
   localStorage.removeItem("mamu_token");
   localStorage.removeItem("mamu_user");
 
@@ -2617,18 +3201,27 @@ function setupDashboardNotifications() {
   const loadRecentActivity = async () => {
     list.innerHTML = '<div class="empty-state">Loading recent activity…</div>';
     try {
-      const data = await apiRequest("/wallet/transactions");
-      const transactions = Array.isArray(data.transactions) ? data.transactions.slice(0, 6) : [];
-      if (!transactions.length) {
-        list.innerHTML = '<div class="empty-state"><h4>You’re all caught up</h4><p>There is no recent account activity to show.</p></div>';
-        return;
-      }
-      list.innerHTML = transactions.map((transaction) => {
+      const [activityResult, messageResult] = await Promise.allSettled([
+        apiRequest("/wallet/transactions"), apiRequest("/marketplace/notifications"),
+      ]);
+      const transactions = activityResult.status === "fulfilled" && Array.isArray(activityResult.value.transactions) ? activityResult.value.transactions.slice(0, 6) : [];
+      const messages = messageResult.status === "fulfilled" && Array.isArray(messageResult.value.notifications) ? messageResult.value.notifications : [];
+      if (activityResult.status === "rejected" && messageResult.status === "rejected") throw activityResult.reason || messageResult.reason;
+      const messageMarkup = messages.map((message) =>
+        `<article class="notification-item"><span class="notification-state notification-state-success" aria-hidden="true"></span><div class="notification-copy"><strong>${escapeHtml(message.title || "MAMU update")}</strong><p>${escapeHtml(message.body || "")}</p><small>MAMU message${formatDate(message.createdAt) ? ` · ${escapeHtml(formatDate(message.createdAt))}` : ""}</small></div></article>`
+      );
+      const transactionMarkup = transactions.map((transaction) => {
         const status = String(transaction.status || "pending").toLowerCase();
         const statusLabel = status === "success" || status === "successful" ? "Successful" : status === "failed" || status === "fail" ? "Failed" : "Pending";
         const description = transaction.description || formatDate(transaction.createdAt) || "Account activity";
         return `<article class="notification-item"><span class="notification-state notification-state-${escapeHtml(status)}" aria-hidden="true"></span><div class="notification-copy"><strong>${escapeHtml(transactionLabel(transaction.type))}</strong><p>${escapeHtml(description)}</p><small>${statusLabel}${formatDate(transaction.createdAt) ? ` · ${escapeHtml(formatDate(transaction.createdAt))}` : ""}</small></div><strong class="notification-amount">${money(transaction.amount)}</strong></article>`;
-      }).join("");
+      });
+      const items = [...messageMarkup, ...transactionMarkup];
+      if (!items.length) {
+        list.innerHTML = '<div class="empty-state"><h4>You’re all caught up</h4><p>There is no recent account activity to show.</p></div>';
+        return;
+      }
+      list.innerHTML = items.join("");
     } catch (error) {
       list.innerHTML = `<div class="empty-state"><h4>Could not load updates</h4><p>${escapeHtml(error.message || "Check your connection and try again.")}</p></div>`;
     }

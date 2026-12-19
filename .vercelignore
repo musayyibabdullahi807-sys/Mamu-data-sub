@@ -1,0 +1,29 @@
+.env
+.env.*
+**/.env
+**/.env.*
+# Protect environment secrets
+.env
+.env.*
+**/.env
+**/.env.*
+
+# Local Vercel configuration
+.vercel
+.vercel/**
+
+# Preserve backups locally, exclude from deployment
+backup-*/
+**/backup-*/
+*.backup*
+*.before-*
+*.bak
+controllers.backup-before-education/
+frontend.backup-before-education/
+routes.backup-before-education/
+services.backup-before-education/
+
+# Local test and diagnostic scripts
+monnify-test.js
+monnify-service-test.js
+check-kora.js

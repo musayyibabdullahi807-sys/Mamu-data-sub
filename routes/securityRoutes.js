@@ -9,8 +9,13 @@ const {
 } = require("../controllers/securityController");
 
 const biometric = require("../controllers/biometricController");
+const twoFactor = require("../controllers/twoFactorController");
 
 const router = express.Router();
+
+router.get("/two-factor/status", protect, twoFactor.status);
+router.post("/two-factor/enable", protect, twoFactor.enable);
+router.post("/two-factor/disable", protect, twoFactor.disable);
 
 router.get("/passkey/status", protect, biometric.passkeyStatus);
 router.post("/passkey/register/options", protect, biometric.registrationOptions);

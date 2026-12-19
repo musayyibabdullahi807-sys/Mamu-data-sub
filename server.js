@@ -33,8 +33,10 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       ...helmet.contentSecurityPolicy.getDefaultDirectives(),
-      "connect-src": ["'self'", "https://*.blob.vercel-storage.com"],
-      "img-src": ["'self'", "data:", "blob:", "https://*.public.blob.vercel-storage.com"],
+      "script-src": ["'self'", "https://www.gstatic.com", "https://www.gstatic.com/recaptcha/", "https://apis.google.com", "https://www.google.com/recaptcha/", "https://www.recaptcha.net/recaptcha/"],
+      "connect-src": ["'self'", "https://*.blob.vercel-storage.com", "https://identitytoolkit.googleapis.com", "https://securetoken.googleapis.com", "https://www.googleapis.com", "https://www.google.com/recaptcha/", "https://www.recaptcha.net/recaptcha/"],
+      "frame-src": ["'self'", "https://www.google.com/recaptcha/", "https://recaptcha.google.com/recaptcha/", "https://www.recaptcha.net/recaptcha/", "https://mamudatasub-96290.firebaseapp.com"],
+      "img-src": ["'self'", "data:", "blob:", "https://*.public.blob.vercel-storage.com", "https://www.gstatic.com", "https://www.google.com/recaptcha/", "https://www.recaptcha.net/recaptcha/"],
       "media-src": ["'self'", "blob:", "https://*.public.blob.vercel-storage.com"],
     },
   },

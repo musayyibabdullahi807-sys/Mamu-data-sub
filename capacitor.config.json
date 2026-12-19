@@ -1,0 +1,12 @@
+{
+  "appId": "com.mamu.datasub.install2",
+  "appName": "MAMU DATA SUB",
+  "webDir": "android-web",
+  "server": {
+    "url": "https://mamudatasub.vercel.app",
+    "cleartext": false,
+    "allowNavigation": [
+      "mamudatasub.vercel.app"
+    ]
+  }
+}

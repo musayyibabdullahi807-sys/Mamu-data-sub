@@ -7,11 +7,28 @@ const { put: putBlob } = require("@vercel/blob");
 const { handleUpload } = require("@vercel/blob/client");
 const { del: deleteBlob } = require("@vercel/blob");
 const protect = require("../middleware/authMiddleware");
+const adminOnly = require("../middleware/adminOnly");
+const MARKETPLACE_ADMIN_USER_ID = adminOnly.ADMIN_USER_ID;
 const Seller = require("../models/MarketplaceSeller");
 const Product = require("../models/MarketplaceProduct");
 const User = require("../models/User");
+const Transaction = require("../models/Transaction");
+const UserNotification = require("../models/UserNotification");
+const webPush = require("../services/webPushService");
+const { loadBusinessFinance } = require("../services/businessFinanceService");
 
 const router = express.Router();
+
+router.get("/admin/business-finance", protect, adminOnly, async (req, res) => {
+  res.set("Cache-Control", "private, no-store, max-age=0");
+  try {
+    const data = await loadBusinessFinance({ page: req.query.page, limit: req.query.limit });
+    return res.json(data);
+  } catch (error) {
+    console.error("Business finance dashboard error:", error.message);
+    return res.status(500).json({ success: false, message: "Could not load business finance data." });
+  }
+});
 const text = (value, max) => typeof value === "string" ? value.trim().slice(0, max) : "";
 const isAllowedMediaUrl = (value, sellerId) => {
   if (typeof value !== "string") return false;
@@ -20,12 +37,6 @@ const isAllowedMediaUrl = (value, sellerId) => {
     const url = new URL(value);
     return url.protocol === "https:" && url.hostname.endsWith(".public.blob.vercel-storage.com") && url.pathname.startsWith(sellerId ? `/marketplace/${sellerId}/` : "/marketplace/");
   } catch (_) { return false; }
-};
-const MARKETPLACE_ADMIN_USER_ID = "6ab274d7c6cacf9e61d034f6";
-const adminOnly = (req, res, next) => {
-  const userId = String(req.user?._id || "").trim().toLowerCase();
-  if (userId !== MARKETPLACE_ADMIN_USER_ID) return res.status(403).json({ success: false, message: "Marketplace administrator access required" });
-  next();
 };
 async function deleteSellerProducts(sellerIds) {
   if (!sellerIds.length) return;
@@ -105,7 +116,7 @@ router.get("/admin/users", protect, adminOnly, async (req, res) => {
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
     const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 25));
     const search = text(req.query.q, 100);
-    const filter = {};
+    const filter = { _id: { $ne: MARKETPLACE_ADMIN_USER_ID } };
     if (search) {
       const escaped = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       filter.$or = [
@@ -115,12 +126,204 @@ router.get("/admin/users", protect, adminOnly, async (req, res) => {
       ];
     }
     const [users, total] = await Promise.all([
-      User.find(filter).select("name phone email username city state accountStatus isVerified createdAt").sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      User.find(filter).select("name phone email username city state accountStatus isVerified createdAt walletBalance +pushSubscriptions").sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
       User.countDocuments(filter),
     ]);
-    return res.json({ success: true, users: users.map((user) => ({ id: String(user._id), name: user.name, phone: user.phone, email: user.email || "", username: user.username || "", city: user.city || "", state: user.state || "", accountStatus: user.accountStatus, isVerified: user.isVerified, registeredAt: user.createdAt })), total, page, pages: Math.ceil(total / limit), limit });
+    return res.json({ success: true, users: users.map((user) => ({ id: String(user._id), name: user.name, phone: user.phone, email: user.email || "", username: user.username || "", city: user.city || "", state: user.state || "", accountStatus: user.accountStatus, isVerified: user.isVerified, walletBalance: Number(user.walletBalance || 0), pushEnabled: Boolean(user.pushSubscriptions?.length), registeredAt: user.createdAt })), total, page, pages: Math.ceil(total / limit), limit });
   } catch (error) {
     return res.status(500).json({ success: false, message: "Could not load registered users" });
+  }
+});
+
+
+router.get("/admin/users/:id/transactions", protect, adminOnly, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid user id." });
+    }
+    if (String(req.params.id).toLowerCase() === MARKETPLACE_ADMIN_USER_ID) return res.status(404).json({ success: false, message: "User not found." });
+    if (!(await User.exists({ _id: req.params.id }))) {
+      return res.status(404).json({ success: false, message: "User not found." });
+    }
+
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(50, Math.max(1, Number.parseInt(req.query.limit, 10) || 25));
+    const filter = { user: req.params.id };
+    const [transactions, total] = await Promise.all([
+      Transaction.find(filter)
+        .select("type amount status reference description createdAt metadata.paystackStatus metadata.paystackRefundStatus")
+        .sort({ createdAt: -1, _id: -1 })
+        .skip((page - 1) * limit)
+        .limit(limit)
+        .lean(),
+      Transaction.countDocuments(filter),
+    ]);
+
+    return res.json({
+      success: true,
+      transactions: transactions.map((item) => ({
+        type: item.type,
+        amount: Number(item.amount || 0),
+        status: item.status,
+        reference: item.reference,
+        description: item.description || "",
+        createdAt: item.createdAt,
+        providerStatus: item.metadata?.paystackRefundStatus || item.metadata?.paystackStatus || "",
+      })),
+      total,
+      page,
+      pages: Math.ceil(total / limit),
+      limit,
+    });
+  } catch (error) {
+    console.error("Admin user transaction history error:", error.message);
+    return res.status(500).json({ success: false, message: "Could not load this user's transaction history." });
+  }
+});
+
+router.get("/notifications", protect, async (req, res) => {
+  try {
+    const notifications = await UserNotification.find({ recipient: req.user._id }).sort({ createdAt: -1 }).limit(50).select("title body createdAt").lean();
+    return res.json({ success: true, notifications });
+  } catch (_) {
+    return res.status(500).json({ success: false, message: "Could not load in-app notifications." });
+  }
+});
+
+router.get("/push/public-key", protect, (req, res) => {
+  if (!process.env.WEB_PUSH_VAPID_PUBLIC_KEY) {
+    return res.status(503).json({ success: false, message: "Phone notifications are not configured yet." });
+  }
+  return res.json({ success: true, publicKey: process.env.WEB_PUSH_VAPID_PUBLIC_KEY });
+});
+
+router.post("/push/subscribe", protect, async (req, res) => {
+  try {
+    const value = req.body?.subscription || req.body;
+    const endpoint = text(value?.endpoint, 2048);
+    const p256dh = text(value?.keys?.p256dh, 256);
+    const auth = text(value?.keys?.auth, 256);
+    let endpointUrl;
+    try { endpointUrl = new URL(endpoint); } catch (_) {}
+    if (!endpointUrl || endpointUrl.protocol !== "https:" || !p256dh || !auth) {
+      return res.status(400).json({ success: false, message: "A valid phone notification subscription is required." });
+    }
+    const subscription = {
+      endpoint,
+      expirationTime: Number.isFinite(Number(value.expirationTime)) ? Number(value.expirationTime) : null,
+      keys: { p256dh, auth },
+      updatedAt: new Date(),
+    };
+    await User.updateMany(
+      { _id: { $ne: req.user._id }, pushSubscriptions: { $elemMatch: { endpoint } } },
+      { $pull: { pushSubscriptions: { endpoint } } },
+    );
+    await User.updateOne({ _id: req.user._id }, { $pull: { pushSubscriptions: { endpoint } } });
+    await User.updateOne(
+      { _id: req.user._id },
+      { $push: { pushSubscriptions: { $each: [subscription], $slice: -5 } } },
+    );
+    return res.json({ success: true, message: "Phone notifications are enabled on this device." });
+  } catch (error) {
+    console.error("Push subscription error:", error.message);
+    return res.status(500).json({ success: false, message: "Could not enable phone notifications." });
+  }
+});
+
+router.delete("/push/subscribe", protect, async (req, res) => {
+  const endpoint = text(req.body?.endpoint, 2048);
+  if (!endpoint) return res.status(400).json({ success: false, message: "Notification endpoint is required." });
+  await User.updateOne({ _id: req.user._id }, { $pull: { pushSubscriptions: { endpoint } } });
+  return res.json({ success: true, message: "Phone notifications are disabled on this device." });
+});
+
+router.post("/admin/notifications", protect, adminOnly, async (req, res) => {
+  try {
+    const title = text(req.body?.title, 80);
+    const body = text(req.body?.body, 500);
+    const audience = req.body?.audience;
+    if (!title || !body) return res.status(400).json({ success: false, message: "Enter a title and message." });
+    if (!["all", "user"].includes(audience)) return res.status(400).json({ success: false, message: "Choose one user or all users." });
+    let users;
+    if (audience === "user") {
+      if (!mongoose.isValidObjectId(req.body?.userId)) return res.status(400).json({ success: false, message: "Choose a valid user." });
+      if (String(req.body.userId).toLowerCase() === MARKETPLACE_ADMIN_USER_ID) return res.status(404).json({ success: false, message: "Active user not found." });
+      const user = await User.findOne({ _id: req.body.userId, accountStatus: "active" }).select("_id +pushSubscriptions").lean();
+      if (!user) return res.status(404).json({ success: false, message: "Active user not found." });
+      users = [user];
+    } else {
+      users = await User.find({ _id: { $ne: MARKETPLACE_ADMIN_USER_ID }, accountStatus: "active" }).select("_id +pushSubscriptions").lean();
+    }
+    const createdAt = new Date();
+    const rows = users.map((user) => ({ recipient: user._id, sentBy: req.user._id, title, body, createdAt, updatedAt: createdAt }));
+    for (let offset = 0; offset < rows.length; offset += 500) {
+      await UserNotification.insertMany(rows.slice(offset, offset + 500), { ordered: true });
+    }
+    const subscriptions = users.flatMap((user) => (user.pushSubscriptions || []).map((subscription) => ({ ...subscription, _ownerId: String(user._id) })));
+    let delivery = { delivered: 0, failed: 0, expiredEndpoints: [] };
+    if (subscriptions.length && webPush.isConfigured()) {
+      try {
+        delivery = await webPush.sendWebPush(subscriptions, { title, body, url: "/index.html", sentAt: createdAt.toISOString() });
+        if (delivery.expiredEndpoints.length) {
+          await User.updateMany(
+            { pushSubscriptions: { $elemMatch: { endpoint: { $in: delivery.expiredEndpoints } } } },
+            { $pull: { pushSubscriptions: { endpoint: { $in: delivery.expiredEndpoints } } } },
+          );
+        }
+      } catch (pushError) {
+        console.error("Admin push notification delivery error:", pushError.message);
+      }
+    }
+    return res.json({
+      success: true, audience, savedTo: users.length,
+      recipientUsers: new Set(subscriptions.map((item) => item._ownerId)).size,
+      devices: subscriptions.length, delivered: delivery.delivered, failed: delivery.failed,
+      message: "Notification saved in recipient accounts; push was attempted for enabled devices.",
+    });
+  } catch (error) {
+    console.error("Admin notification error:", error.message);
+    return res.status(500).json({ success: false, message: "Could not save this notification." });
+  }
+});
+
+// Generate a short-lived password recovery code after the administrator
+// has independently verified the account owner.
+router.post("/admin/users/:id/recovery-code", protect, adminOnly, async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: "Invalid user id." });
+    }
+
+    if (String(req.params.id).toLowerCase() === MARKETPLACE_ADMIN_USER_ID) {
+      return res.status(403).json({ success: false, message: "Recovery code cannot be generated for the administrator account." });
+    }
+
+    const user = await User.findById(req.params.id).select("+passwordRecoveryRequestedAt");
+    if (!user) return res.status(404).json({ success: false, message: "User not found." });
+
+    if (user.passwordRecoveryRequestedAt &&
+        Date.now() - user.passwordRecoveryRequestedAt.getTime() < 60000) {
+      return res.status(429).json({ success: false, message: "Please wait before generating another recovery code." });
+    }
+
+    const code = crypto.randomBytes(4).toString("hex").toUpperCase();
+
+    user.passwordRecoveryCodeHash = crypto.createHash("sha256").update(code).digest("hex");
+    user.passwordRecoveryExpires = new Date(Date.now() + 10 * 60 * 1000);
+    user.passwordRecoveryAttempts = 0;
+    user.passwordRecoveryRequestedAt = new Date();
+
+    await user.save();
+
+    return res.json({
+      success: true,
+      code: code,
+      expiresInMinutes: 10,
+      message: "Send this code privately to the verified account owner. It can only be used once."
+    });
+  } catch (error) {
+    console.error("Admin recovery code error:", error.message);
+    return res.status(500).json({ success: false, message: "Could not generate recovery code." });
   }
 });
 
@@ -149,8 +352,11 @@ router.delete("/admin/users/:id", protect, adminOnly, async (req, res) => {
 router.get("/admin/seller-applications", protect, adminOnly, async (req, res) => {
   const status = ["pending", "approved", "rejected", "suspended", "all"].includes(req.query.status) ? req.query.status : "pending";
   const filter = status === "all" ? {} : { status };
-  const sellers = await Seller.find(filter).sort({ updatedAt: -1 }).limit(200);
-  return res.json({ success: true, sellers: sellers.map(sellerView) });
+  const sellers = await Seller.find(filter).sort({ updatedAt: -1 }).limit(200).populate("owner", "name phone username");
+  return res.json({ success: true, sellers: sellers.map((seller) => ({
+    ...sellerView(seller),
+    owner: seller.owner ? { id: String(seller.owner._id), name: seller.owner.name, phone: seller.owner.phone, username: seller.owner.username || "" } : null,
+  })) });
 });
 
 router.patch("/admin/seller-applications/:id", protect, adminOnly, async (req, res) => {

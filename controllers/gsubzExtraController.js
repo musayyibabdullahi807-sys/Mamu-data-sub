@@ -1,11 +1,15 @@
 const bcrypt = require("bcryptjs");
 const crypto = require("crypto");
+const { isGsubzReversal } = require("../services/gsubzStatus");
+const { createFinanceSnapshot } = require("../services/financeSnapshot");
+const { isOwnerAccount } = require("../services/ownerAccount");
 const User = require("../models/User");
 const Transaction = require("../models/Transaction");
 const {
   getDataPlans,
   buyGsubzPlan,
   generateRechargePins,
+  getRechargePinOrders,
   sendBulkSms,
   getEsimCountries,
   getEsimPackages,
@@ -61,6 +65,8 @@ async function getCatalog(req, res) {
 async function createPurchase(req, res) {
   let transaction;
   let charged = 0;
+  let walletDeducted = false;
+  let ownerAccount = false;
   try {
     const body = req.body || {};
     const category = String(body.category || "").trim().toLowerCase();
@@ -69,6 +75,7 @@ async function createPurchase(req, res) {
 
     const user = await User.findById(req.user._id);
     if (!user || user.accountStatus !== "active") return res.status(403).json({ success: false, message: "Your account is not active" });
+    ownerAccount = isOwnerAccount(user._id);
     if (!user.transactionPinHash) return res.status(400).json({ success: false, message: "Create your transaction PIN in Security settings first" });
     if (!(await bcrypt.compare(pin, user.transactionPinHash))) return res.status(401).json({ success: false, message: "Incorrect transaction PIN" });
 
@@ -143,7 +150,16 @@ async function createPurchase(req, res) {
       if (!["mtn", "airtel", "glo", "9mobile"].includes(network) || ![100, 200, 400, 500].includes(value) || !Number.isSafeInteger(count) || count < (value < 500 ? 10 : 1) || count > 500) return res.status(400).json({ success: false, message: "Choose a supported network, PIN value, and quantity (minimum 10 PINs below ₦500)" });
       charge = value * count;
       purchase = () => generateRechargePins({ network, value, number: count });
-      metadata = { category, network, value, count };
+      let knownOrderIds = [];
+      let historySnapshotComplete = false;
+      try {
+        const history = await getRechargePinOrders();
+        knownOrderIds = (history.orders || []).map((order) => String(order.id || order.order_id || "")).filter(Boolean);
+        historySnapshotComplete = true;
+      } catch (_) {
+        return res.status(503).json({ success: false, message: "Could not confirm recent recharge PIN orders. Please try again before placing this order." });
+      }
+      metadata = { category, network, value, count, knownOrderIds, historySnapshotComplete };
     } else if (category === "sms") {
       const sender = String(body.sender || "").trim();
       const message = String(body.message || "").trim();
@@ -169,46 +185,51 @@ async function createPurchase(req, res) {
     }
 
     if (!Number.isFinite(charge) || charge <= 0) return res.status(400).json({ success: false, message: "Invalid purchase amount" });
-    transaction = await Transaction.create({ user: user._id, type: "gsubz_purchase", amount: charge, status: "pending", reference: requestID, description: `${category} purchase${serviceID ? ` - ${serviceID}` : ""}`, metadata: { ...metadata, requestID } });
-    const updatedUser = await User.findOneAndUpdate({ _id: user._id, accountStatus: "active", walletBalance: { $gte: charge } }, { $inc: { walletBalance: -charge } }, { new: true });
+    transaction = await Transaction.create({ user: user._id, type: "gsubz_purchase", amount: charge, status: "pending", reference: requestID, description: `${category} purchase${serviceID ? ` - ${serviceID}` : ""}`, metadata: { ...metadata, requestID, finance: createFinanceSnapshot({ saleAmount: charge, fallbackProviderCost: ownerAccount ? charge : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }) } });
+    const updatedUser = ownerAccount ? user : await User.findOneAndUpdate({ _id: user._id, accountStatus: "active", walletBalance: { $gte: charge } }, { $inc: { walletBalance: -charge } }, { new: true });
     if (!updatedUser) {
       await Transaction.findByIdAndUpdate(transaction._id, { status: "failed", metadata: { ...metadata, requestID, error: "Insufficient wallet balance" } });
       return res.status(400).json({ success: false, message: "Insufficient wallet balance", requiredAmount: charge });
     }
     charged = charge;
+    walletDeducted = !ownerAccount;
 
     let result;
     try { result = await purchase(); }
     catch (providerError) {
       const providerBody = providerError.response?.data;
-      if (String(providerBody?.status || "").toLowerCase() === "failed") {
-        const refund = await User.findByIdAndUpdate(user._id, { $inc: { walletBalance: charged } }, { new: true });
-        await Transaction.findByIdAndUpdate(transaction._id, { status: "failed", metadata: { ...metadata, requestID, providerResponse: providerBody } });
-        return res.status(400).json({ success: false, status: "failed", message: providerBody.api_response || providerBody.description || "Provider declined this request", reference: requestID, refunded: true, walletBalance: refund?.walletBalance ?? 0 });
+      if (String(providerBody?.status || "").toLowerCase() === "failed" || isGsubzReversal(providerBody)) {
+        const finalStatus = isGsubzReversal(providerBody) ? "reversed" : "failed";
+        const refund = walletDeducted ? await User.findByIdAndUpdate(user._id, { $inc: { walletBalance: charged } }, { new: true }) : user;
+        await Transaction.findByIdAndUpdate(transaction._id, { status: finalStatus, metadata: { ...metadata, requestID, providerResponse: providerBody, finance: { ...createFinanceSnapshot({ saleAmount: charged, providerResponse: providerBody, fallbackProviderCost: ownerAccount ? charged : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }), refundedAmount: walletDeducted ? charged : 0 } } });
+        return res.status(400).json({ success: false, status: finalStatus, message: providerBody.api_response || providerBody.description || "Provider declined this request", reference: requestID, refunded: true, walletBalance: refund?.walletBalance ?? 0, walletUnlimited: ownerAccount });
       }
       await Transaction.findByIdAndUpdate(transaction._id, { status: "pending", metadata: { ...metadata, requestID, providerError: providerBody || providerError.message } });
-      return res.status(202).json({ success: true, status: "pending", message: "Provider response is pending confirmation. Do not retry this purchase yet.", reference: requestID, walletBalance: updatedUser.walletBalance });
+      return res.status(202).json({ success: true, status: "pending", message: "Provider response is pending confirmation. Do not retry this purchase yet.", reference: requestID, walletBalance: updatedUser.walletBalance, walletUnlimited: ownerAccount });
     }
 
     if (!ok(result)) {
-      const refund = await User.findByIdAndUpdate(user._id, { $inc: { walletBalance: charged } }, { new: true });
-      await Transaction.findByIdAndUpdate(transaction._id, { status: "failed", metadata: { ...metadata, requestID, providerResponse: result } });
-      return res.status(400).json({ success: false, status: "failed", message: result?.api_response || result?.message || "Provider declined this request", reference: requestID, refunded: true, walletBalance: refund?.walletBalance ?? 0 });
+      const finalStatus = isGsubzReversal(result) ? "reversed" : "failed";
+      const refund = walletDeducted ? await User.findByIdAndUpdate(user._id, { $inc: { walletBalance: charged } }, { new: true }) : user;
+      await Transaction.findByIdAndUpdate(transaction._id, { status: finalStatus, metadata: { ...metadata, requestID, providerResponse: result, finance: { ...createFinanceSnapshot({ saleAmount: charged, providerResponse: result, fallbackProviderCost: ownerAccount ? charged : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }), refundedAmount: walletDeducted ? charged : 0 } } });
+      return res.status(400).json({ success: false, status: finalStatus, message: result?.api_response || result?.message || "Provider declined this request", reference: requestID, refunded: true, walletBalance: refund?.walletBalance ?? 0, walletUnlimited: ownerAccount });
     }
 
     const providerAmount = category === "sms" ? number(result.amountPaid ?? result.amount) : null;
     if (providerAmount !== null && providerAmount >= 0 && Math.abs(charged - providerAmount) >= 0.01) {
       const difference = charged - providerAmount;
       if (difference > 0) {
-        await User.findByIdAndUpdate(user._id, { $inc: { walletBalance: difference } });
+        if (walletDeducted) await User.findByIdAndUpdate(user._id, { $inc: { walletBalance: difference } });
         charged = providerAmount;
       }
     }
     const finalUser = await User.findById(user._id).select("walletBalance");
     const isGameProcessing = category === "games" && String(result.orderStatus || "").toLowerCase() === "processing";
-    const finalStatus = isGameProcessing ? "pending" : "successful";
-    await Transaction.findByIdAndUpdate(transaction._id, { amount: charged, status: finalStatus, metadata: { ...metadata, requestID, providerResponse: result } });
-    return res.json({ success: true, status: finalStatus, message: isGameProcessing ? "Game order is processing. Check its status shortly." : result.api_response || "Purchase successful", reference: requestID, amount: charged, walletBalance: finalUser?.walletBalance ?? 0, result });
+    const isEsimProcessing = category === "esim" && String(result.esimStatus || "").toLowerCase() === "provisioning";
+    const finalStatus = isGameProcessing || isEsimProcessing ? "pending" : "successful";
+    await Transaction.findByIdAndUpdate(transaction._id, { amount: charged, status: finalStatus, metadata: { ...metadata, requestID, providerResponse: result, finance: createFinanceSnapshot({ saleAmount: charged, providerResponse: result, fallbackProviderCost: ownerAccount ? charged : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }) } });
+    const pendingMessage = isGameProcessing ? "Game order is processing. Check its status shortly." : isEsimProcessing ? "eSIM is being provisioned. Its status will update automatically." : null;
+    return res.json({ success: true, status: finalStatus, message: pendingMessage || result.api_response || "Purchase successful", reference: requestID, amount: charged, walletBalance: finalUser?.walletBalance ?? 0, walletUnlimited: ownerAccount, result });
   } catch (error) {
     console.error("GSUBZ extra service purchase error:", error.response?.data || error.message);
     if (transaction && charged === 0) await Transaction.findByIdAndUpdate(transaction._id, { status: "failed" }).catch(() => {});
@@ -231,7 +252,7 @@ async function checkGameOrder(req, res) {
     }
     if (orderStatus === "refunded") {
       const changed = await Transaction.findOneAndUpdate({ _id: transaction._id, status: "pending" }, { $set: { status: "reversed", "metadata.providerResponse": order } });
-      if (changed) await User.findByIdAndUpdate(req.user._id, { $inc: { walletBalance: transaction.amount } });
+      if (changed && !isOwnerAccount(req.user._id)) await User.findByIdAndUpdate(req.user._id, { $inc: { walletBalance: transaction.amount } });
       return res.json({ success: true, status: "reversed", result: order });
     }
     return res.status(202).json({ success: true, status: "pending", result: order || null, message: "Game order is still processing" });

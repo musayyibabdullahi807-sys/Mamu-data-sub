@@ -4,6 +4,9 @@ const Order = require("../models/Order");
 const Transaction = require("../models/Transaction");
 const { buyElectricity } = require("../services/gsubzService");
 const crypto = require("crypto");
+const { isGsubzReversal } = require("../services/gsubzStatus");
+const { createFinanceSnapshot } = require("../services/financeSnapshot");
+const { isOwnerAccount } = require("../services/ownerAccount");
 
 const generateReference = () => {
   return `MDS-ELEC-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
@@ -39,6 +42,9 @@ const purchaseElectricity = async (req, res) => {
       "eko-electric",
       "enugu-electric",
       "kaduna-electric",
+      "kano-electric",
+      "jos-electric",
+      "portharcourt-electric",
       "yola-electric",
       "aba-electric",
       "benin-electric",
@@ -110,7 +116,8 @@ const purchaseElectricity = async (req, res) => {
       return res.status(401).json({ success: false, message: "Incorrect transaction PIN" });
     }
 
-    if (user.walletBalance < electricityAmount) {
+    const ownerAccount = isOwnerAccount(user._id);
+    if (!ownerAccount && user.walletBalance < electricityAmount) {
       return res.status(400).json({
         success: false,
         message: "Insufficient wallet balance",
@@ -120,6 +127,9 @@ const purchaseElectricity = async (req, res) => {
     }
 
     const reference = generateReference();
+
+
+    const financeSnapshot = createFinanceSnapshot({ saleAmount: electricityAmount, fallbackProviderCost: ownerAccount ? electricityAmount : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined });
 
     // Create order
     order = await Order.create({
@@ -147,26 +157,15 @@ const purchaseElectricity = async (req, res) => {
         customerID: cleanCustomerID,
         phone: cleanPhone,
         plan: plan || null,
+        finance: financeSnapshot,
       },
     });
 
     // Atomically deduct wallet
-    const updatedUser = await User.findOneAndUpdate(
-      {
-        _id: user._id,
-        accountStatus: "active",
-        walletBalance: {
-          $gte: electricityAmount,
-        },
-      },
-      {
-        $inc: {
-          walletBalance: -electricityAmount,
-        },
-      },
-      {
-        new: true,
-      }
+    const updatedUser = ownerAccount ? user : await User.findOneAndUpdate(
+      { _id: user._id, accountStatus: "active", walletBalance: { $gte: electricityAmount } },
+      { $inc: { walletBalance: -electricityAmount } },
+      { new: true }
     );
 
     if (!updatedUser) {
@@ -184,7 +183,7 @@ const purchaseElectricity = async (req, res) => {
       });
     }
 
-    walletDeducted = true;
+    walletDeducted = !ownerAccount;
 
     // Send request to GSUBZ
     let providerResponse;
@@ -224,6 +223,7 @@ const purchaseElectricity = async (req, res) => {
         reference,
         status: "pending",
         walletBalance: updatedUser.walletBalance,
+        walletUnlimited: ownerAccount,
       });
     }
 
@@ -274,6 +274,7 @@ const purchaseElectricity = async (req, res) => {
           providerTransactionID,
           providerStatus,
           providerCode,
+          finance: createFinanceSnapshot({ saleAmount: electricityAmount, providerResponse, fallbackProviderCost: ownerAccount ? electricityAmount : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }),
         },
       });
 
@@ -291,6 +292,7 @@ const purchaseElectricity = async (req, res) => {
             ? String(providerTransactionID)
             : null,
         walletBalance: finalUser?.walletBalance ?? 0,
+        walletUnlimited: ownerAccount,
       });
     }
 
@@ -303,24 +305,21 @@ const purchaseElectricity = async (req, res) => {
       "TRANSACTION_DECLINED",
     ];
 
+    const isReversed = isGsubzReversal(providerResponse);
     if (
+      isReversed ||
       failedStatuses.includes(providerStatus) ||
       providerCode >= 400
     ) {
-      const refundedUser = await User.findByIdAndUpdate(
+      const finalStatus = isReversed ? "reversed" : "failed";
+      const refundedUser = walletDeducted ? await User.findByIdAndUpdate(
         user._id,
-        {
-          $inc: {
-            walletBalance: electricityAmount,
-          },
-        },
-        {
-          new: true,
-        }
-      );
+        { $inc: { walletBalance: electricityAmount } },
+        { new: true }
+      ) : user;
 
       await Order.findByIdAndUpdate(order._id, {
-        status: "failed",
+        status: finalStatus,
         providerReference:
           providerTransactionID !== null
             ? String(providerTransactionID)
@@ -329,7 +328,7 @@ const purchaseElectricity = async (req, res) => {
       });
 
       await Transaction.findByIdAndUpdate(transaction._id, {
-        status: "failed",
+        status: finalStatus,
         metadata: {
           orderId: order._id,
           serviceID: service,
@@ -338,16 +337,18 @@ const purchaseElectricity = async (req, res) => {
           providerTransactionID,
           providerStatus,
           providerCode,
+          finance: { ...createFinanceSnapshot({ saleAmount: electricityAmount, providerResponse, fallbackProviderCost: ownerAccount ? electricityAmount : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }), refundedAmount: walletDeducted ? Number(electricityAmount) : 0 },
         },
       });
 
       return res.status(400).json({
         success: false,
-        message: "Electricity payment failed",
+        message: isReversed ? "Electricity payment reversed and refunded" : "Electricity payment failed",
         reference,
-        status: "failed",
-        refunded: true,
+        status: finalStatus,
+        refunded: walletDeducted,
         walletBalance: refundedUser?.walletBalance ?? 0,
+        walletUnlimited: ownerAccount,
       });
     }
 
@@ -371,6 +372,7 @@ const purchaseElectricity = async (req, res) => {
         providerTransactionID,
         providerStatus,
         providerCode,
+        finance: financeSnapshot,
       },
     });
 
@@ -385,6 +387,7 @@ const purchaseElectricity = async (req, res) => {
           ? String(providerTransactionID)
           : null,
       walletBalance: updatedUser.walletBalance,
+        walletUnlimited: ownerAccount,
     });
   } catch (error) {
     console.error(

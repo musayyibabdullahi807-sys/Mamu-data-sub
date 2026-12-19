@@ -127,7 +127,6 @@
     renderMedia();
     if (!standalone) {
       document.querySelector(".bottom-nav")?.classList.add("product-detail-hidden");
-      history.pushState({ mamuProductDetail: true }, "", "#product");
       detailHistoryEntry = true;
     }
     if (standalone) {
@@ -138,14 +137,14 @@
     window.scrollTo(0, 0);
   };
 
-  function close() {
+  function close({ fromHistory = false } = {}) {
     const video = videoArea.querySelector("video");
     if (video) video.pause();
     media.replaceChildren(); videoArea.replaceChildren();
     product = null;
     document.querySelector(".bottom-nav")?.classList.remove("product-detail-hidden");
     const shouldReturnToMyProducts = returnToMyProducts;
-    if (detailHistoryEntry) {
+    if (detailHistoryEntry && !fromHistory) {
       detailHistoryEntry = false;
       history.back();
     }
@@ -155,7 +154,7 @@
       page.hidden = true;
       document.querySelector(".wrap")?.removeAttribute("hidden");
       document.querySelector(".top")?.removeAttribute("hidden");
-    } else window.showPage?.("marketplace");
+    } else window.showPage?.("marketplace", { fromHistory: true });
     if (shouldReturnToMyProducts) window.showMarketplaceMyProducts?.();
   }
   deleteButton.addEventListener("click", async () => {
@@ -174,7 +173,7 @@
   window.addEventListener("popstate", () => {
     if (detailHistoryEntry && product) {
       detailHistoryEntry = false;
-      close();
+      close({ fromHistory: true });
     }
   });
   document.getElementById("marketProductDetailBack").addEventListener("click", close);

@@ -2,6 +2,37 @@
   "functions": {
     "server.js": {
       "includeFiles": "services/resendEmailService.js"
+    },
+    "api/payment-reconcile-schedule.js": {
+      "maxDuration": 60,
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    }
+  },
+  "crons": [
+    {
+      "path": "/api/auth/password/reconcile-cron",
+      "schedule": "15 0 * * *"
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index?__originalPath=/api/:path*"
+    },
+    {
+      "source": "/signup",
+      "destination": "/signup.html"
+    }
+  ],
+  "schedules": {
+    "wallet-funding-reconciliation": {
+      "schedule": "*/30 * * * *",
+      "function": "api/payment-reconcile-schedule",
+      "timezone": "Africa/Lagos"
     }
   }
 }

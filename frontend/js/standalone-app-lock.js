@@ -11,7 +11,7 @@
   } catch (_) { document.documentElement.dataset.theme = "light"; }
   if (!token()) return;
   let initialAwayAt = Number(localStorage.getItem(lockedAtKey)) || 0;
-  const shouldStartLocked = localStorage.getItem(lockedStateKey) === "1" || initialAwayAt > 0;
+  const shouldStartLocked = localStorage.getItem(lockedStateKey) === "1" || (initialAwayAt > 0);
   if (!shouldStartLocked && initialAwayAt) localStorage.removeItem(lockedAtKey);
 
   const style = document.createElement("style");
@@ -118,6 +118,7 @@
     if (button.dataset.action === "clear") { pin = ""; update(); return; }
     if (button.dataset.action === "delete") { pin = pin.slice(0, -1); update(); return; }
     if (button.dataset.action === "logout") {
+      if (!(await window.mamuConfirmSignOut())) return;
       [tokenKey, "mamu_user", lockedAtKey, lockedStateKey].forEach((key) => localStorage.removeItem(key));
       location.href = "/login.html";
       return;

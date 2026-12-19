@@ -4,9 +4,30 @@ const Order = require("../models/Order");
 const Transaction = require("../models/Transaction");
 const { buyAirtime } = require("../services/gsubzService");
 const crypto = require("crypto");
+const { isGsubzReversal } = require("../services/gsubzStatus");
+const { createFinanceSnapshot } = require("../services/financeSnapshot");
+const { isOwnerAccount } = require("../services/ownerAccount");
 
 const generateReference = () => {
   return `MDS-AIR-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+};
+
+// Return the three most recently used distinct airtime numbers for this account.
+const getAirtimePhoneHistory = async (req, res) => {
+  try {
+    const recent = await Transaction.aggregate([
+      { $match: { user: req.user._id, type: "airtime_purchase", "metadata.phone": { $type: "string" } } },
+      { $sort: { createdAt: -1 } },
+      { $group: { _id: "$metadata.phone", lastUsed: { $first: "$createdAt" } } },
+      { $sort: { lastUsed: -1 } },
+      { $limit: 3 },
+      { $project: { _id: 0, phone: "$_id" } },
+    ]);
+    res.json({ success: true, phones: recent.map((item) => String(item.phone || "").trim()).filter((phone) => /^\d{10,15}$/.test(phone)) });
+  } catch (error) {
+    console.error("Get airtime phone history error:", error.message);
+    res.status(500).json({ success: false, message: "Could not load recent airtime numbers" });
+  }
 };
 
 // Buy airtime
@@ -92,7 +113,8 @@ const purchaseAirtime = async (req, res) => {
       return res.status(401).json({ success: false, message: "Incorrect transaction PIN" });
     }
 
-    if (user.walletBalance < airtimeAmount) {
+    const ownerAccount = isOwnerAccount(user._id);
+    if (!ownerAccount && user.walletBalance < airtimeAmount) {
       return res.status(400).json({
         success: false,
         message: "Insufficient wallet balance",
@@ -102,6 +124,7 @@ const purchaseAirtime = async (req, res) => {
     }
 
     const reference = generateReference();
+    const financeSnapshot = createFinanceSnapshot({ saleAmount: airtimeAmount, fallbackProviderCost: ownerAccount ? airtimeAmount : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined });
 
     // Create order
     order = await Order.create({
@@ -126,26 +149,15 @@ const purchaseAirtime = async (req, res) => {
         orderId: order._id,
         serviceID: service,
         phone: cleanPhone,
+        finance: financeSnapshot,
       },
     });
 
     // Atomically deduct wallet
-    const updatedUser = await User.findOneAndUpdate(
-      {
-        _id: user._id,
-        accountStatus: "active",
-        walletBalance: {
-          $gte: airtimeAmount,
-        },
-      },
-      {
-        $inc: {
-          walletBalance: -airtimeAmount,
-        },
-      },
-      {
-        new: true,
-      }
+    const updatedUser = ownerAccount ? user : await User.findOneAndUpdate(
+      { _id: user._id, accountStatus: "active", walletBalance: { $gte: airtimeAmount } },
+      { $inc: { walletBalance: -airtimeAmount } },
+      { new: true }
     );
 
     if (!updatedUser) {
@@ -163,7 +175,7 @@ const purchaseAirtime = async (req, res) => {
       });
     }
 
-    walletDeducted = true;
+    walletDeducted = !ownerAccount;
 
     // Send request to GSUBZ
     let providerResponse;
@@ -201,6 +213,7 @@ const purchaseAirtime = async (req, res) => {
         reference,
         status: "pending",
         walletBalance: updatedUser.walletBalance,
+        walletUnlimited: ownerAccount,
       });
     }
 
@@ -251,6 +264,7 @@ const purchaseAirtime = async (req, res) => {
           providerTransactionID,
           providerStatus,
           providerCode,
+          finance: createFinanceSnapshot({ saleAmount: airtimeAmount, providerResponse, fallbackProviderCost: ownerAccount ? airtimeAmount : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }),
         },
       });
 
@@ -268,6 +282,7 @@ const purchaseAirtime = async (req, res) => {
             ? String(providerTransactionID)
             : null,
         walletBalance: finalUser?.walletBalance ?? 0,
+        walletUnlimited: ownerAccount,
       });
     }
 
@@ -280,24 +295,21 @@ const purchaseAirtime = async (req, res) => {
       "TRANSACTION_DECLINED",
     ];
 
+    const isReversed = isGsubzReversal(providerResponse);
     if (
+      isReversed ||
       failedStatuses.includes(providerStatus) ||
       providerCode >= 400
     ) {
-      const refundedUser = await User.findByIdAndUpdate(
+      const finalStatus = isReversed ? "reversed" : "failed";
+      const refundedUser = walletDeducted ? await User.findByIdAndUpdate(
         user._id,
-        {
-          $inc: {
-            walletBalance: airtimeAmount,
-          },
-        },
-        {
-          new: true,
-        }
-      );
+        { $inc: { walletBalance: airtimeAmount } },
+        { new: true }
+      ) : user;
 
       await Order.findByIdAndUpdate(order._id, {
-        status: "failed",
+        status: finalStatus,
         providerReference:
           providerTransactionID !== null
             ? String(providerTransactionID)
@@ -306,7 +318,7 @@ const purchaseAirtime = async (req, res) => {
       });
 
       await Transaction.findByIdAndUpdate(transaction._id, {
-        status: "failed",
+        status: finalStatus,
         metadata: {
           orderId: order._id,
           serviceID: service,
@@ -314,16 +326,18 @@ const purchaseAirtime = async (req, res) => {
           providerTransactionID,
           providerStatus,
           providerCode,
+          finance: { ...createFinanceSnapshot({ saleAmount: airtimeAmount, providerResponse, fallbackProviderCost: ownerAccount ? airtimeAmount : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }), refundedAmount: walletDeducted ? Number(airtimeAmount) : 0 },
         },
       });
 
       return res.status(400).json({
         success: false,
-        message: "Airtime purchase failed",
+        message: isReversed ? "Airtime purchase reversed and refunded" : "Airtime purchase failed",
         reference,
-        status: "failed",
-        refunded: true,
+        status: finalStatus,
+        refunded: walletDeducted,
         walletBalance: refundedUser?.walletBalance ?? 0,
+        walletUnlimited: ownerAccount,
       });
     }
 
@@ -346,6 +360,7 @@ const purchaseAirtime = async (req, res) => {
         providerTransactionID,
         providerStatus,
         providerCode,
+        finance: financeSnapshot,
       },
     });
 
@@ -359,6 +374,7 @@ const purchaseAirtime = async (req, res) => {
           ? String(providerTransactionID)
           : null,
       walletBalance: updatedUser.walletBalance,
+        walletUnlimited: ownerAccount,
     });
   } catch (error) {
     console.error("Purchase airtime error:", error.message);
@@ -391,5 +407,6 @@ const purchaseAirtime = async (req, res) => {
 };
 
 module.exports = {
+  getAirtimePhoneHistory,
   purchaseAirtime,
 };

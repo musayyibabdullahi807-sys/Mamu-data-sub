@@ -3,6 +3,9 @@ const User = require("../models/User");
 const Order = require("../models/Order");
 const Transaction = require("../models/Transaction");
 const { buyTV } = require("../services/gsubzService");
+const { isGsubzReversal } = require("../services/gsubzStatus");
+const { createFinanceSnapshot } = require("../services/financeSnapshot");
+const { isOwnerAccount } = require("../services/ownerAccount");
 
 const ALLOWED_TV_SERVICES = [
   "gotv",
@@ -135,7 +138,8 @@ const purchaseTV = async (req, res) => {
     return res.status(401).json({ success: false, message: "Incorrect transaction PIN" });
   }
 
-  if (Number(user.walletBalance) < tvAmount) {
+  const ownerAccount = isOwnerAccount(user._id);
+  if (!ownerAccount && Number(user.walletBalance) < tvAmount) {
     return res.status(400).json({
       success: false,
       message: "Insufficient wallet balance",
@@ -171,6 +175,7 @@ const purchaseTV = async (req, res) => {
       plan,
       customerID: String(customerID),
       phone: String(phone),
+      finance: createFinanceSnapshot({ saleAmount: tvAmount, fallbackProviderCost: ownerAccount ? tvAmount : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }),
     },
   });
 
@@ -230,6 +235,7 @@ const purchaseTV = async (req, res) => {
         ...transaction.metadata,
         providerReference,
         providerResponse,
+        finance: createFinanceSnapshot({ saleAmount: tvAmount, providerResponse, fallbackProviderCost: ownerAccount ? tvAmount : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }),
       };
       await transaction.save();
 
@@ -239,22 +245,23 @@ const purchaseTV = async (req, res) => {
         reference,
         providerReference,
         walletBalance: deductedUser.walletBalance,
+        walletUnlimited: ownerAccount,
       });
     }
 
-    if (isFailureStatus(providerStatus)) {
-      await User.findByIdAndUpdate(user._id, {
-        $inc: { walletBalance: tvAmount },
-      });
+    if (isGsubzReversal(providerResponse) || isFailureStatus(providerStatus)) {
+      const finalStatus = isGsubzReversal(providerResponse) ? "reversed" : "failed";
+      if (!ownerAccount) await User.findByIdAndUpdate(user._id, { $inc: { walletBalance: tvAmount } });
 
-      order.status = "failed";
+      order.status = finalStatus;
       order.providerResponse = providerResponse;
       await order.save();
 
-      transaction.status = "failed";
+      transaction.status = finalStatus;
       transaction.metadata = {
         ...transaction.metadata,
         providerResponse,
+        finance: { ...createFinanceSnapshot({ saleAmount: tvAmount, providerResponse, fallbackProviderCost: ownerAccount ? tvAmount : undefined, fallbackProviderCostSource: ownerAccount ? "owner_purchase_amount_at_purchase" : undefined }), refundedAmount: ownerAccount ? 0 : Number(tvAmount) },
       };
       await transaction.save();
 
@@ -284,9 +291,7 @@ const purchaseTV = async (req, res) => {
       reference,
     });
   } catch (error) {
-    await User.findByIdAndUpdate(user._id, {
-      $inc: { walletBalance: tvAmount },
-    });
+    if (!ownerAccount) await User.findByIdAndUpdate(user._id, { $inc: { walletBalance: tvAmount } });
 
     order.status = "failed";
     order.providerResponse = {

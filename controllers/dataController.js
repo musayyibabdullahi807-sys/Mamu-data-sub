@@ -6,9 +6,50 @@ const Transaction = require("../models/Transaction");
 const ReferralCommission = require("../models/ReferralCommission");
 const { buyData } = require("../services/gsubzService");
 const crypto = require("crypto");
+const { isGsubzReversal } = require("../services/gsubzStatus");
+const { createFinanceSnapshot } = require("../services/financeSnapshot");
+const { isOwnerAccount } = require("../services/ownerAccount");
 
 const generateReference = () => {
   return `MDS-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+};
+
+// Return the three most recently used distinct phone numbers for this account.
+const getDataPhoneHistory = async (req, res) => {
+  try {
+    const recent = await Transaction.aggregate([
+      {
+        $match: {
+          user: req.user._id,
+          type: "data_purchase",
+          "metadata.phone": { $type: "string" },
+        },
+      },
+      { $sort: { createdAt: -1 } },
+      {
+        $group: {
+          _id: "$metadata.phone",
+          lastUsed: { $first: "$createdAt" },
+        },
+      },
+      { $sort: { lastUsed: -1 } },
+      { $limit: 3 },
+      { $project: { _id: 0, phone: "$_id" } },
+    ]);
+
+    res.json({
+      success: true,
+      phones: recent
+        .map((item) => String(item.phone || "").trim())
+        .filter((phone) => /^\d{10,15}$/.test(phone)),
+    });
+  } catch (error) {
+    console.error("Get data phone history error:", error.message);
+    res.status(500).json({
+      success: false,
+      message: "Unable to load recent data phone numbers",
+    });
+  }
 };
 
 // Get active data plans
@@ -323,7 +364,8 @@ const purchaseData = async (req, res) => {
     }
 
     // Check wallet balance before creating transaction
-    if (user.walletBalance < plan.sellingPrice) {
+    const ownerAccount = isOwnerAccount(user._id);
+    if (!ownerAccount && user.walletBalance < plan.sellingPrice) {
       return res.status(400).json({
         success: false,
         message: "Insufficient wallet balance",
@@ -333,6 +375,7 @@ const purchaseData = async (req, res) => {
     }
 
     const reference = generateReference();
+    const financeSnapshot = createFinanceSnapshot({ saleAmount: plan.sellingPrice, fallbackProviderCost: plan.providerPrice });
 
     // Create order
     order = await Order.create({
@@ -360,26 +403,15 @@ const purchaseData = async (req, res) => {
         providerPlanId: plan.providerPlanId,
         serviceID: plan.planType,
         phone: cleanPhone,
+        finance: financeSnapshot,
       },
     });
 
     // Atomically deduct wallet
-    const updatedUser = await User.findOneAndUpdate(
-      {
-        _id: user._id,
-        accountStatus: "active",
-        walletBalance: {
-          $gte: plan.sellingPrice,
-        },
-      },
-      {
-        $inc: {
-          walletBalance: -plan.sellingPrice,
-        },
-      },
-      {
-        new: true,
-      }
+    const updatedUser = ownerAccount ? user : await User.findOneAndUpdate(
+      { _id: user._id, accountStatus: "active", walletBalance: { $gte: plan.sellingPrice } },
+      { $inc: { walletBalance: -plan.sellingPrice } },
+      { new: true }
     );
 
     if (!updatedUser) {
@@ -397,7 +429,7 @@ const purchaseData = async (req, res) => {
       });
     }
 
-    walletDeducted = true;
+    walletDeducted = !ownerAccount;
 
     // Send purchase request to GSUBZ
     let providerResponse;
@@ -446,6 +478,7 @@ const purchaseData = async (req, res) => {
         reference,
         status: "pending",
         walletBalance: updatedUser.walletBalance,
+      walletUnlimited: ownerAccount,
       });
     }
 
@@ -498,10 +531,11 @@ const purchaseData = async (req, res) => {
           providerTransactionID,
           providerStatus,
           providerCode,
+          finance: createFinanceSnapshot({ saleAmount: plan.sellingPrice, providerResponse, fallbackProviderCost: plan.providerPrice }),
         },
       });
 
-      await addReferralCommission({
+      if (!ownerAccount) await addReferralCommission({
         buyer: user,
         transaction,
         order,
@@ -523,6 +557,7 @@ const purchaseData = async (req, res) => {
             : null,
         walletBalance:
           finalUser?.walletBalance ?? 0,
+      walletUnlimited: ownerAccount,
       });
     }
 
@@ -535,17 +570,17 @@ const purchaseData = async (req, res) => {
       "TRANSACTION_DECLINED",
     ];
 
+    const isReversed = isGsubzReversal(providerResponse);
     if (
+      isReversed ||
       failedStatuses.includes(providerStatus) ||
       providerCode >= 400
     ) {
-      const refundedUser = await refundWallet(
-        user._id,
-        plan.sellingPrice
-      );
+      const finalStatus = isReversed ? "reversed" : "failed";
+      const refundedUser = walletDeducted ? await refundWallet(user._id, plan.sellingPrice) : user;
 
       await Order.findByIdAndUpdate(order._id, {
-        status: "failed",
+        status: finalStatus,
         providerReference:
           providerTransactionID !== null
             ? String(providerTransactionID)
@@ -554,7 +589,7 @@ const purchaseData = async (req, res) => {
       });
 
       await Transaction.findByIdAndUpdate(transaction._id, {
-        status: "failed",
+        status: finalStatus,
         metadata: {
           orderId: order._id,
           planId: plan._id,
@@ -564,17 +599,19 @@ const purchaseData = async (req, res) => {
           providerTransactionID,
           providerStatus,
           providerCode,
+          finance: { ...createFinanceSnapshot({ saleAmount: plan.sellingPrice, providerResponse, fallbackProviderCost: plan.providerPrice }), refundedAmount: walletDeducted ? Number(plan.sellingPrice) : 0 },
         },
       });
 
       return res.status(400).json({
         success: false,
-        message: "Data purchase failed",
+        message: isReversed ? "Data purchase reversed and refunded" : "Data purchase failed",
         reference,
-        status: "failed",
-        refunded: true,
+        status: finalStatus,
+        refunded: walletDeducted,
         walletBalance:
           refundedUser?.walletBalance ?? 0,
+        walletUnlimited: ownerAccount,
       });
     }
 
@@ -599,6 +636,7 @@ const purchaseData = async (req, res) => {
         providerTransactionID,
         providerStatus,
         providerCode,
+        finance: financeSnapshot,
       },
     });
 
@@ -613,6 +651,7 @@ const purchaseData = async (req, res) => {
           ? String(providerTransactionID)
           : null,
       walletBalance: updatedUser.walletBalance,
+      walletUnlimited: ownerAccount,
     });
   } catch (error) {
     console.error(
@@ -654,6 +693,7 @@ const purchaseData = async (req, res) => {
 };
 
 module.exports = {
+  getDataPhoneHistory,
   getDataPlans,
   updateDataPlanPrice,
   purchaseData,

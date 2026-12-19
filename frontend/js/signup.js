@@ -9,19 +9,17 @@ const referralInput = document.getElementById("referralCode");
 const signupBtn = document.getElementById("signupBtn");
 const message = document.getElementById("message");
 
+const referralFromLink = new URLSearchParams(window.location.search).get("ref") || new URLSearchParams(window.location.search).get("referralCode");
+if (referralInput && referralFromLink && /^[A-Z0-9_-]{3,30}$/i.test(referralFromLink.trim())) {
+  referralInput.value = referralFromLink.trim().toUpperCase();
+}
+
 function eyeOpen() {
-  return `
-    <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/>
-    <circle cx="12" cy="12" r="2.5"/>
-  `;
+  return `<path d="M2.5 12s3.4-6 9.5-6 9.5 6 9.5 6-3.4 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.7"/>`;
 }
 
 function eyeClosed() {
-  return `
-    <path d="M3 3l18 18"/>
-    <path d="M10.6 5.2A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-3.1 3.7"/>
-    <path d="M6.2 6.2C3.5 8.2 2 12 2 12s3.5 7 10 7c1.7 0 3.2-.4 4.5-1"/>
-  `;
+  return `<path d="m3 3 18 18M10.6 6.2A10.8 10.8 0 0 1 12 6c6.1 0 9.5 6 9.5 6a16 16 0 0 1-3.1 3.7M6.2 6.3C3.8 8 2.5 12 2.5 12s3.4 6 9.5 6a10 10 0 0 0 3.6-.7"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>`;
 }
 
 function setupEyeButton(buttonId, input, eyeId) {
@@ -30,20 +28,15 @@ function setupEyeButton(buttonId, input, eyeId) {
 
   if (!button || !input || !eye) return;
 
-  button.addEventListener("click", () => {
-    const hidden = input.type === "password";
+  const setPasswordVisibility = (visible) => {
+    input.type = visible ? "text" : "password";
+    eye.innerHTML = visible ? eyeClosed() : eyeOpen();
+    button.setAttribute("aria-label", visible ? "Hide password" : "Show password");
+    button.setAttribute("aria-pressed", String(visible));
+  };
 
-    input.type = hidden ? "text" : "password";
-
-    eye.innerHTML = hidden
-      ? eyeClosed()
-      : eyeOpen();
-
-    button.setAttribute(
-      "aria-label",
-      hidden ? "Hide password" : "Show password"
-    );
-  });
+  setPasswordVisibility(input.type === "text");
+  button.addEventListener("click", () => setPasswordVisibility(input.type === "password"));
 }
 
 setupEyeButton(

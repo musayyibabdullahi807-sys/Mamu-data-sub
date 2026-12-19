@@ -31,6 +31,9 @@ const userSchema = new mongoose.Schema(
       sparse: true,
     },
 
+    firebaseUid: { type: String, trim: true, unique: true, sparse: true, select: false },
+    lastPasswordResetOperationId: { type: mongoose.Schema.Types.ObjectId, default: null, select: false },
+
     password: {
       type: String,
       required: true,
@@ -40,6 +43,25 @@ const userSchema = new mongoose.Schema(
     passwordResetTokenHash: { type: String, default: null, select: false },
     passwordResetExpires: { type: Date, default: null, select: false },
     passwordResetRequestedAt: { type: Date, default: null, select: false },
+    passwordResetOtpHash: { type: String, default: null, select: false },
+    passwordResetOtpExpires: { type: Date, default: null, select: false },
+    passwordResetOtpAttempts: { type: Number, default: 0, select: false },
+    passwordResetOtpRequestedAt: { type: Date, default: null, select: false },
+    passwordResetGrantHash: { type: String, default: null, select: false },
+    passwordResetGrantExpires: { type: Date, default: null, select: false },
+    passwordResetGrantLockUntil: { type: Date, default: null, select: false },
+    passwordRecoveryCodeHash: { type: String, default: null, select: false },
+    passwordRecoveryExpires: { type: Date, default: null, select: false },
+    passwordRecoveryAttempts: { type: Number, default: 0, select: false },
+    passwordRecoveryRequestedAt: { type: Date, default: null, select: false },
+    twoFactorEnabled: { type: Boolean, default: false },
+    twoFactorEnabledAt: { type: Date, default: null },
+    twoFactorLoginChallengeHash: { type: String, default: null, select: false },
+    twoFactorLoginChallengeExpires: { type: Date, default: null, select: false },
+    twoFactorLoginOtpHash: { type: String, default: null, select: false },
+    twoFactorLoginOtpExpires: { type: Date, default: null, select: false },
+    twoFactorLoginOtpAttempts: { type: Number, default: 0, select: false },
+    twoFactorLoginOtpRequestedAt: { type: Date, default: null, select: false },
     tokenVersion: { type: Number, default: 0 },
 
 transactionPinHash: {
@@ -91,6 +113,11 @@ accountType: {
       min: 0,
     },
 
+    transactionHistoryClearedAt: {
+      type: Date,
+      default: null,
+    },
+
     squadVirtualAccount: {
       virtualAccountNumber: { type: String, trim: true },
       bankCode: { type: String, trim: true },
@@ -103,6 +130,21 @@ accountType: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "MarketplaceSeller",
       default: null,
+    },
+
+    pushSubscriptions: {
+      type: [{
+        _id: false,
+        endpoint: { type: String, required: true, trim: true },
+        expirationTime: { type: Number, default: null },
+        keys: {
+          p256dh: { type: String, required: true },
+          auth: { type: String, required: true },
+        },
+        updatedAt: { type: Date, default: Date.now },
+      }],
+      default: [],
+      select: false,
     },
 
     isVerified: {

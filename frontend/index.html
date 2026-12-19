@@ -9,9 +9,10 @@
 <meta name="google-site-verification" content="M_aeYtzU81j4YjD2QRGKnsguKWFNIJneSIU7m9raC8Q" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>MAMU DATA SUB</title>
-  <script src="./js/auth-gate.js"></script>
-  <script>try{if(localStorage.getItem("mamu_theme")==="dark")document.documentElement.dataset.theme="dark";var awayAt=Number(localStorage.getItem("mamu_app_locked_at"))||0;var mustLock=localStorage.getItem("mamu_app_is_locked")==="1"||awayAt>0;if(localStorage.getItem("mamu_token")&&mustLock)document.documentElement.dataset.appLockRequired="true";else if(!localStorage.getItem("mamu_token")){localStorage.removeItem("mamu_app_locked_at");localStorage.removeItem("mamu_app_is_locked");}}catch(_){}</script>
-  <link rel="stylesheet" href="./css/style.css?v=proceed-fixed-1">
+  <style>html[data-app-lock-required="true"] #app{display:none!important}html[data-app-lock-required="true"] #appLockScreen{display:flex!important;visibility:visible!important;position:fixed!important;inset:0!important;z-index:2147483647!important}</style>
+  <script src="./js/compat/auth-gate.js"></script>
+  <script>try{if(localStorage.getItem("mamu_theme")==="dark")document.documentElement.dataset.theme="dark";var hasToken=Boolean(localStorage.getItem("mamu_token"));if(hasToken)document.documentElement.dataset.appLockRequired="true";else{document.documentElement.dataset.appLockRequired="false";localStorage.removeItem("mamu_app_locked_at");localStorage.removeItem("mamu_app_is_locked");}}catch(_){}</script>
+  <link rel="stylesheet" href="./css/style.css?v=app-lock-viewport-1">
   <link rel="stylesheet" href="./css/marketplace.css?v=market-cart-1">
 </head>
 
@@ -81,16 +82,28 @@
 
 
       <section class="virtual-card" id="generateAccountNumberCard">
-        <div>
+        <div class="funding-card-heading">
           <span class="section-label">Wallet Funding</span>
           <h3>Generate Account Number</h3>
-          <p>Enter an amount to get your transfer details.</p>
+          <p>Choose the app you want to use to fund your wallet.</p>
         </div>
-        <div class="form-group">
-          <label for="dashboardFundingAmount">Amount to add (₦)</label>
-          <input id="dashboardFundingAmount" type="number" inputmode="decimal" min="100" step="0.01" placeholder="Enter amount">
+        <div class="funding-methods" role="group" aria-label="Choose a payment method">
+          <button class="funding-method" type="button" data-funding-method="opay" aria-pressed="false">
+            <span class="funding-brand-mark funding-brand-opay"><img src="./assets/payment-logos/opay.svg" alt="OPay logo"></span>
+            <span>OPay</span>
+          </button>
+          <button class="funding-method" type="button" data-funding-method="other-banks" aria-pressed="false">
+            <span class="funding-brand-mark funding-brand-bank" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M3 9h18L12 4 3 9Zm2 2v7m4-7v7m6-7v7m4-7v7M3 21h18M2 19h20"/></svg></span>
+            <span>Bank Transfer</span>
+          </button>
         </div>
-        <button id="generateAccountNumberBtn" class="primary-btn full-btn" type="button">Generate Account Number</button>
+        <div id="dashboardFundingAmountPanel" class="funding-amount-panel" hidden>
+          <div class="form-group">
+            <label for="dashboardFundingAmount">Amount to add (₦)</label>
+            <input id="dashboardFundingAmount" type="number" inputmode="decimal" min="100" step="0.01" placeholder="Enter amount">
+          </div>
+          <button id="confirmDashboardFundingBtn" class="primary-btn full-btn" type="button">Confirm</button>
+        </div>
         <p id="generateAccountStatus" class="quick-service-status" aria-live="polite"></p>
       </section>
 
@@ -269,8 +282,13 @@
             inputmode="numeric"
             maxlength="15"
             placeholder="08030000000"
-            autocomplete="tel"
+            autocomplete="off"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="dataPhoneHistory"
+            aria-expanded="false"
           >
+          <div id="dataPhoneHistory" class="phone-history" role="listbox" aria-label="Recent phone numbers" hidden></div>
         </div>
 
 
@@ -364,7 +382,13 @@
             inputmode="numeric"
             maxlength="15"
             placeholder="08030000000"
+            autocomplete="off"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="airtimePhoneHistory"
+            aria-expanded="false"
           >
+          <div id="airtimePhoneHistory" class="phone-history" role="listbox" aria-label="Recent phone numbers" hidden></div>
         </div>
 
 
@@ -375,7 +399,7 @@
             id="airtimeAmount"
             type="number"
             inputmode="decimal"
-            min="50"
+            min="100"
             placeholder="Enter amount"
           >
         </div>
@@ -394,7 +418,7 @@
         </div>
 
 
-        <p class="purchase-flow-hint">Complete the details, then tap Proceed to continue.</p>
+        <p class="purchase-flow-hint">Complete the details, then tap Proceed to enter your 4-digit PIN.</p>
 
         <button id="purchaseAirtimeBtn" class="primary-btn full-btn proceed-button" type="button" disabled>
           Proceed
@@ -427,6 +451,18 @@
 
           <select id="electricityProvider">
             <option value="">Select provider</option>
+            <option value="aba-electric">Aba (ABEDC/APL)</option>
+            <option value="abuja-electric">Abuja (AEDC)</option>
+            <option value="benin-electric">Benin (BEDC)</option>
+            <option value="eko-electric">Eko (EKEDC)</option>
+            <option value="enugu-electric">Enugu (EEDC)</option>
+            <option value="ibadan-electric">Ibadan (IBEDC)</option>
+            <option value="ikeja-electric">Ikeja (IKEDC)</option>
+            <option value="jos-electric">Jos (JEDC)</option>
+            <option value="kaduna-electric">Kaduna (KAEDCO)</option>
+            <option value="kano-electric">Kano (KEDCO)</option>
+            <option value="portharcourt-electric">Port Harcourt (PHED)</option>
+            <option value="yola-electric">Yola (YEDC)</option>
           </select>
         </div>
 
@@ -705,6 +741,10 @@
 
     <main class="page-content">
 
+      <div class="history-actions">
+        <p>Clear completed transactions from your history. Pending transactions will stay visible.</p>
+        <button id="clearHistoryBtn" class="clear-history-btn" type="button">Clear History</button>
+      </div>
       <div id="allTransactions" class="transactions-list">
         <div class="empty-state">
           Loading transactions...
@@ -739,6 +779,15 @@
           <button id="copyReferralBtn" class="secondary-btn" type="button">
             Copy Code
           </button>
+        </div>
+
+        <div class="referral-link-box">
+          <label for="referralLink">Invite by link</label>
+          <div class="referral-link-controls">
+            <input id="referralLink" type="text" readonly placeholder="Loading invite link..." aria-label="Your referral invite link">
+            <button id="copyReferralLinkBtn" class="secondary-btn" type="button">Copy Link</button>
+          </div>
+          <p>New users can open this link and your code will be filled in automatically.</p>
         </div>
 
 
@@ -909,19 +958,25 @@
   </section>
 
 <div id="paystackTransferModal" class="modal-overlay">
-  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="paystackTransferTitle">
-    <h2 id="paystackTransferTitle">Transfer to this account</h2>
-    <p>Send the exact amount shown below. Your wallet will be credited after Paystack confirms the payment.</p>
-    <div class="manual-bank-row"><span>Bank name</span><strong id="paystackTransferBank">—</strong></div>
-    <div class="manual-bank-row"><span>Account name</span><strong id="paystackTransferName">—</strong></div>
-    <div class="manual-bank-row"><span>Account number</span><strong id="paystackTransferAccount">—</strong></div>
-    <div class="manual-bank-row"><span>Amount to transfer</span><strong id="paystackTransferAmount">—</strong></div>
-    <div class="manual-bank-row"><span>Expires</span><strong id="paystackTransferExpiry">—</strong></div>
-    <button id="copyPaystackTransferAccount" class="secondary-btn full-btn" type="button">Copy account number</button>
-    <p id="paystackTransferStatus" class="manual-funding-note" aria-live="polite">Payment status: Waiting for transfer</p>
-    <button id="paystackTransferSentBtn" class="primary-btn full-btn" type="button">I've sent the money</button>
-    <button id="cancelPaystackTransferPayment" class="secondary-btn full-btn" type="button">Cancel payment</button>
-    <p class="manual-funding-note">Cancel closes this popup. The Paystack transfer account stays active until it expires, and status checks continue.</p>
+  <div class="modal-box paystack-transfer-box" role="dialog" aria-modal="true" aria-labelledby="paystackTransferTitle">
+    <div class="paystack-transfer-heading">
+      <span class="paystack-transfer-icon" aria-hidden="true">₦</span>
+      <div>
+        <span class="section-label">BANK TRANSFER</span>
+        <h2 id="paystackTransferTitle">Transfer to this account</h2>
+      </div>
+    </div>
+    <p id="paystackTransferInstructions" class="paystack-transfer-intro">Send the exact amount shown below. Your wallet will be credited after Paystack confirms the payment.</p>
+    <div class="paystack-transfer-details">
+      <div class="paystack-transfer-row"><span>Bank name</span><strong id="paystackTransferBank">—</strong></div>
+      <div class="paystack-transfer-row"><span>Account name</span><strong id="paystackTransferName">—</strong></div>
+      <div class="paystack-transfer-row paystack-account-row"><span>Account number</span><div class="paystack-account-value"><strong id="paystackTransferAccount">—</strong><button id="copyPaystackTransferAccount" class="paystack-copy-btn" type="button" aria-label="Copy account number">Copy</button></div></div>
+      <div class="paystack-transfer-row paystack-amount-row"><span>Amount to transfer</span><strong id="paystackTransferAmount">—</strong></div>
+      <div class="paystack-transfer-row"><span>Account expires</span><strong id="paystackTransferExpiry">—</strong></div>
+    </div>
+    <p id="paystackTransferStatus" class="manual-funding-note paystack-transfer-status" aria-live="polite">Payment status: Waiting for transfer</p>
+    <button id="paystackTransferDoneBtn" class="primary-btn full-btn" type="button">Done</button>
+    <p class="manual-funding-note paystack-transfer-footnote">This temporary account is active until the expiry time above. Payment status will update automatically.</p>
   </div>
 </div>
 
@@ -958,8 +1013,26 @@
       <button class="settings-item" id="settingsBiometricBtn" type="button">
         <span class="settings-item-icon">☝</span>
         <span class="settings-item-content">
-          <strong>Fingerprint or Face ID</strong>
+          <strong>Biometric</strong>
           <small id="settingsBiometricStatus">Set up device unlock</small>
+        </span>
+        <span class="settings-item-arrow">›</span>
+      </button>
+
+      <button class="settings-item" id="settingsPushNotificationBtn" type="button">
+        <span class="settings-item-icon">🔔</span>
+        <span class="settings-item-content">
+          <strong>Phone notifications</strong>
+          <small id="settingsPushNotificationStatus">Enable notifications on this device</small>
+        </span>
+        <span class="settings-item-arrow">›</span>
+      </button>
+
+      <button class="settings-item" id="settingsTwoFactorBtn" type="button">
+        <span class="settings-item-icon">2F</span>
+        <span class="settings-item-content">
+          <strong>Email two-step verification</strong>
+          <small id="settingsTwoFactorStatus">Password-only login</small>
         </span>
         <span class="settings-item-arrow">›</span>
       </button>
@@ -1032,10 +1105,31 @@
 
 </div>
 
+<div id="twoFactorSettingsModal" class="modal-overlay" aria-hidden="true">
+  <section class="modal-box" role="dialog" aria-modal="true" aria-labelledby="twoFactorTitle">
+    <h2 id="twoFactorTitle">Email two-step verification</h2>
+    <p id="twoFactorDescription">When enabled, a one-time code will be sent to your account email after your password at login.</p>
+    <div id="twoFactorEnableFields">
+      <div class="form-group">
+        <label for="twoFactorEnablePassword">Login password</label>
+        <input id="twoFactorEnablePassword" type="password" autocomplete="current-password" placeholder="Enter your password">
+      </div>
+      <button id="enableTwoFactorBtn" class="primary-btn full-btn" type="button">Turn on email verification</button>
+    </div>
+    <div class="form-group" id="twoFactorDisableFields" hidden>
+      <label for="twoFactorDisablePassword">Login password</label>
+      <input id="twoFactorDisablePassword" type="password" autocomplete="current-password" placeholder="Enter your password">
+      <button id="disableTwoFactorBtn" class="primary-btn full-btn" type="button">Turn off email verification</button>
+    </div>
+    <p id="twoFactorMessage" aria-live="polite"></p>
+    <button id="cancelTwoFactorBtn" class="secondary-btn full-btn" type="button">Close</button>
+  </section>
+</div>
+
 <div id="biometricSetupModal" class="modal-overlay" aria-hidden="true">
   <section class="modal-box" role="dialog" aria-modal="true" aria-labelledby="biometricSetupTitle">
-    <h2 id="biometricSetupTitle">Set up Fingerprint or Face ID</h2>
-    <p>Enter your transaction PIN, then confirm with this device’s fingerprint or Face ID.</p>
+    <h2 id="biometricSetupTitle">Set up Biometric</h2>
+    <p>Enter your transaction PIN, then confirm with this device’s biometrics.</p>
     <div class="form-group">
       <label for="biometricSetupPin">Transaction PIN</label>
       <input id="biometricSetupPin" type="password" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="Enter 4-digit PIN">
@@ -1183,7 +1277,7 @@
 <div class="modal-overlay notification-modal" id="notificationModal" aria-hidden="true">
   <section class="modal-box notification-box" role="dialog" aria-modal="true" aria-labelledby="notificationTitle">
     <header class="notification-heading">
-      <div><span class="section-label">ACCOUNT ACTIVITY</span><h2 id="notificationTitle">Notifications</h2><p>Recent wallet and service updates</p></div>
+      <div><span class="section-label">ACCOUNT ACTIVITY</span><h2 id="notificationTitle">Notifications</h2><p>MAMU messages, wallet and service updates</p></div>
       <button type="button" id="closeNotificationBtn" class="notification-close" aria-label="Close notifications">×</button>
     </header>
     <div id="notificationList" class="notification-list" aria-live="polite"><div class="empty-state">Loading recent activity…</div></div>
@@ -1416,11 +1510,6 @@
         <strong id="receiptDate">—</strong>
       </div>
 
-      <div class="receipt-row">
-        <span>Wallet Balance</span>
-        <strong id="receiptBalance">₦0.00</strong>
-      </div>
-
     </div>
 
     <div class="receipt-actions">
@@ -1430,6 +1519,7 @@
         id="shareReceiptBtn"
         class="primary-btn full-btn"
       >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle><path d="m8.6 10.6 6.8-4.2M8.6 13.4l6.8 4.2"></path></svg>
         Share Receipt
       </button>
 
@@ -1438,6 +1528,7 @@
         id="doneReceiptBtn"
         class="secondary-btn full-btn"
       >
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"></path></svg>
         Done
       </button>
 
@@ -1493,11 +1584,30 @@
   </div>
   <section class="app-lock-card" role="dialog" aria-modal="true" aria-labelledby="appLockTitle">
     <h2 id="appLockTitle">Welcome back</h2>
-    <p>Enter your 4-digit transaction PIN to continue.</p>
-    <input id="appLockPin" class="app-lock-pin" type="password" inputmode="none" maxlength="4" autocomplete="off" aria-label="Four-digit transaction PIN" readonly>
+    <p>Enter your 4-digit PIN to continue.</p>
+    <input id="appLockPin" class="app-lock-pin" type="password" inputmode="none" maxlength="4" autocomplete="off" aria-label="Four-digit PIN" readonly>
     <div id="appLockDots" class="app-lock-dots" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <p id="appLockMessage" class="app-lock-message" aria-live="polite"></p>
-    <button id="appLockBiometric" class="secondary-btn full-btn app-lock-biometric" type="button" hidden>Use fingerprint or Face ID</button>
+    <button id="appLockBiometric" class="secondary-btn app-lock-biometric" type="button" aria-label="Unlock with fingerprint or Face ID" title="Unlock with fingerprint or Face ID" hidden>
+      <svg class="app-lock-biometric-icon" viewBox="0 0 140 140" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+        <g stroke="#2563eb" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 38 V22 C16 18.7 18.7 16 22 16 H38" />
+          <path d="M86 16 H102 C105.3 16 108 18.7 108 22 V38" />
+          <path d="M16 86 V102 C16 105.3 18.7 108 22 108 H38" />
+          <path d="M86 108 H102 C105.3 108 108 105.3 108 102 V86" />
+        </g>
+        <g stroke="#2563eb" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="44" y1="44" x2="44" y2="53" />
+          <line x1="80" y1="44" x2="80" y2="53" />
+          <path d="M62 46 V61 H56" />
+          <path d="M47 71 C53 78 71 78 77 71" />
+        </g>
+        <circle cx="102" cy="102" r="32" fill="#ffffff" stroke="#10b981" stroke-width="4" />
+        <g transform="translate(76, 76) scale(2.15)" fill="#10b981">
+          <path d="M17.81 4.47c-.08 0-.16-.02-.23-.06C15.66 3.42 14 3 12.01 3c-1.98 0-3.86.47-5.57 1.41-.24.13-.54.04-.68-.2-.13-.24-.04-.55.2-.68C7.82 2.52 9.86 2 12.01 2c2.13 0 3.99.47 6.03 1.52.25.13.34.43.21.67-.09.18-.26.28-.44.28zM3.5 9.72c-.1 0-.2-.03-.29-.09-.23-.16-.28-.47-.12-.7.99-1.4 2.25-2.5 3.75-3.27C9.98 4.04 14 4.03 17.15 5.65c1.5.77 2.76 1.86 3.75 3.25.16.22.11.54-.12.7-.23.16-.54.11-.7-.12-.9-1.26-2.04-2.25-3.39-2.94-2.87-1.47-6.54-1.47-9.4.01-1.36.7-2.5 1.7-3.4 2.96-.08.14-.23.21-.39.21zm6.25 12.07c-.13 0-.26-.05-.35-.15-.87-.87-1.34-1.43-2.01-2.64-.69-1.23-1.05-2.73-1.05-4.34 0-2.97 2.54-5.39 5.66-5.39s5.66 2.42 5.66 5.39c0 .28-.22.5-.5.5s-.5-.22-.5-.5c0-2.42-2.09-4.39-4.66-4.39-2.57 0-4.66 1.97-4.66 4.39 0 1.44.32 2.77.93 3.85.64 1.15 1.08 1.64 1.85 2.42.19.2.19.51 0 .71-.11.1-.24.15-.37.15zm7.17-1.85c-1.19 0-2.24-.3-3.1-.89-1.49-1.01-2.38-2.65-2.38-4.39 0-.28.22-.5.5-.5s.5.22.5.5c0 1.41.72 2.74 1.94 3.56.71.48 1.54.71 2.54.71.24 0 .64-.03 1.04-.1.27-.05.53.13.58.41.05.27-.13.53-.41.58-.57.11-1.07.12-1.21.12zM14.91 22c-.04 0-.09-.01-.13-.02-1.59-.44-2.63-1.03-3.72-2.1-1.4-1.39-2.17-3.24-2.17-5.22 0-1.62 1.38-2.94 3.08-2.94 1.7 0 3.08 1.32 3.08 2.94 0 1.07.93 1.94 2.08 1.94s2.08-.87 2.08-1.94c0-3.77-3.25-6.83-7.25-6.83-2.84 0-5.44 1.58-6.61 4.03-.39.81-.59 1.76-.59 2.8 0 .78.07 2.01.67 3.61.1.26-.03.55-.29.64-.26.1-.55-.04-.64-.29-.49-1.31-.73-2.61-.73-3.96 0-1.2.23-2.29.68-3.24 1.33-2.79 4.28-4.6 7.51-4.6 4.55 0 8.25 3.51 8.25 7.83 0 1.62-1.38 2.94-3.08 2.94s-3.08-1.32-3.08-2.94c0-1.07-.93-1.94-2.08-1.94s-2.08.87-2.08 1.94c0 1.71.66 3.31 1.87 4.51.95.94 1.86 1.46 3.27 1.85.27.07.42.35.35.61-.05.23-.26.38-.47.38z" />
+        </g>
+      </svg>
+    </button>
     <div class="app-lock-keypad" aria-label="PIN keypad">
       <button type="button" data-lock-digit="1">1</button><button type="button" data-lock-digit="2">2</button><button type="button" data-lock-digit="3">3</button>
       <button type="button" data-lock-digit="4">4</button><button type="button" data-lock-digit="5">5</button><button type="button" data-lock-digit="6">6</button>
@@ -1508,10 +1618,14 @@
   </section>
 </div>
 
-<script src="./js/app.js?v=proceed-flow-2"></script>
-<script src="./js/marketplace-product-detail.js?v=market-cart-1"></script>
-<script src="./js/marketplace.js?v=marketplace-load-2"></script>
-<script src="./js/gsubz-extras.js?v=proceed-flow-2"></script>
+<script src="./js/signout-confirm.js?v=1"></script>
+<script src="./js/compat/firebase-sdk.bundle.js?v=compat-1"></script>
+<script src="./js/compat/firebase-phone-auth.js?v=compat-1"></script>
+<script src="./js/compat/app.js?v=compat-13"></script>
+<script src="./js/compat/marketplace-product-detail.js?v=compat-1"></script>
+<script src="./js/compat/marketplace.js?v=compat-1"></script>
+<script src="./js/compat/gsubz-extras.js?v=compat-1"></script>
+<script src="./js/push-notifications.js?v=phone-push-1"></script>
 
 <script>
   if ("serviceWorker" in navigator) {

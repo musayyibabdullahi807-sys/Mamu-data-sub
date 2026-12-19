@@ -7,3 +7,5 @@ npm-debug.log*
 
 # Squad credentials: keep provider keys on the server only
 .env.squad
+.vercel
+.env*
